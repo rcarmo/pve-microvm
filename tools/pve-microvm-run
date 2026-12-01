@@ -15,6 +15,7 @@ set -euo pipefail
 ENV_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pve-microvm-env.sh"
 [ -f "$ENV_HELPER" ] || ENV_HELPER=/usr/share/pve-microvm/pve-microvm-env.sh
 source "$ENV_HELPER"
+source "${ENV_HELPER%/*}/lib/vm-safety.sh"
 pve_microvm_env ephemeral
 
 
@@ -75,28 +76,38 @@ while [[ $# -gt 0 ]]; do
 done
 
 log() { echo "[$PROG] $*" >&2; }
+die() { log "ERROR: $*"; exit 1; }
 
-# Find a free VMID
-VMID=$(pvesh get /cluster/nextid 2>/dev/null || echo 9999)
-
-# Check if template exists
-if ! qm config "$TEMPLATE_VMID" >/dev/null 2>&1; then
+# Fail before creating anything if cluster inventory is unavailable. Allocate
+# after the template exists so its ID cannot be selected as the clone target.
+[[ $TEMPLATE_VMID =~ ^[0-9]+$ ]] || die "invalid template VM ID: $TEMPLATE_VMID"
+if ! template_config=$(qm config "$TEMPLATE_VMID" --current 1 2>/dev/null); then
+    pve_microvm_require_free_id "$TEMPLATE_VMID" || die "cannot inspect template VM $TEMPLATE_VMID or confirm that its ID is free"
     log "No template at VMID $TEMPLATE_VMID. Creating one..."
     pve-microvm-template --vmid "$TEMPLATE_VMID" --image "$IMAGE" --storage "$STORAGE" --disk-size 2G
+    template_config=$(qm config "$TEMPLATE_VMID" --current 1) || die "cannot inspect new template VM $TEMPLATE_VMID"
 fi
+grep -qx 'template: 1' <<< "$template_config" && grep -Eq '^machine: microvm($|,)' <<< "$template_config" \
+    || die "VM $TEMPLATE_VMID is not a microVM template"
+VMID=$(pvesh get /cluster/nextid --output-format json) || die "cannot allocate a free VM ID"
+[[ $VMID =~ ^[0-9]+$ ]] || die "invalid VM ID returned by Proxmox"
+RUN_NAME=$(pve_microvm_run_name run) || die "cannot generate a disposable guest name"
 
-# Clone from template
-log "Cloning template $TEMPLATE_VMID → $VMID"
-qm clone "$TEMPLATE_VMID" "$VMID" --name "microvm-ephemeral-$$" --full >/dev/null 2>&1
-
-# Cleanup on exit
+CREATED=0
 cleanup() {
-    log "Destroying ephemeral VM $VMID"
-    qm stop "$VMID" >/dev/null 2>&1 || true
-    sleep 2
-    qm destroy "$VMID" --purge >/dev/null 2>&1 || true
+    local rc=$?
+    if [ "$CREATED" -eq 1 ] && ! pve_microvm_dispose_vm "$VMID" "$RUN_NAME"; then
+        log "WARNING: automatic cleanup failed for VM $VMID; inspect it in Proxmox"
+        [ "$rc" -ne 0 ] || rc=1
+    fi
+    exit "$rc"
 }
 trap cleanup EXIT
+
+# Clone reserves the VM ID cluster-wide; do not clean up if it fails.
+log "Cloning template $TEMPLATE_VMID → $VMID"
+qm clone "$TEMPLATE_VMID" "$VMID" --name "$RUN_NAME" --full
+CREATED=1
 
 # Configure
 qm set "$VMID" --memory "$MEMORY" --cores "$CORES" --tags "microvm,ephemeral" >/dev/null 2>&1

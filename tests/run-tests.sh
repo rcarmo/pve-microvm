@@ -182,6 +182,7 @@ test_debian_guest_setup() (
 
 run_test "audit safety and guest exit regressions" python3 tests/test-audit-regressions.py
 run_test "template storage and import validation" python3 tests/test-template-storage.py
+run_test "VM lifecycle only cleans up the current disposable guest" python3 tests/test-vm-safety.py
 run_test "Debian template passes package arguments and literal guest setup" test_debian_guest_setup
 
 log "Shell syntax"
@@ -191,6 +192,8 @@ for script in \
     tools/pve-oci-import \
     tools/pve-microvm-run \
     tools/pve-microvm-bench \
+    tools/lib/vm-safety.sh \
+    tools/build-exo-template.sh \
     tools/pve-microvm-9p \
     tools/pve-microvm-share \
     tools/pve-microvm-ssh-agent \
@@ -209,11 +212,6 @@ trap cleanup_parser EXIT
 cat > "$mock_dir/qm" <<'MOCKQM'
 #!/bin/sh
 case "$1" in
-  config)
-    # Pretend the template already exists so pve-microvm-template exits after
-    # parsing and validation, before any destructive/create path.
-    exit 0
-    ;;
   list)
     printf 'VMID NAME STATUS MEM PID\n'
     exit 0
@@ -224,10 +222,19 @@ case "$1" in
     ;;
 esac
 MOCKQM
-chmod +x "$mock_dir/qm"
+cat > "$mock_dir/pvesh" <<'MOCKPVESH'
+#!/bin/sh
+# Stop after argument validation, before validating storage or building.
+exit 1
+MOCKPVESH
+chmod +x "$mock_dir/qm" "$mock_dir/pvesh"
 
 parser_ok() {
-    PATH="$mock_dir:$PATH" ./tools/pve-microvm-template "$@" >"$tmp_out" 2>"$tmp_err"
+    if PATH="$mock_dir:$PATH" ./tools/pve-microvm-template "$@" >"$tmp_out" 2>"$tmp_err"; then
+        [ "$1" = --list ]
+    else
+        grep -q 'cannot confirm VM ID' "$tmp_err"
+    fi
 }
 
 parser_fail() {
@@ -235,7 +242,7 @@ parser_fail() {
         printf 'expected failure, got success\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp_out")" "$(cat "$tmp_err")" >&2
         return 1
     fi
-    grep -q 'ERROR:' "$tmp_err"
+    grep -q 'ERROR:' "$tmp_err" && ! grep -q 'cannot confirm VM ID' "$tmp_err"
 }
 
 run_test "GUI command shape parses" parser_ok \

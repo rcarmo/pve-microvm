@@ -21,6 +21,7 @@ set -euo pipefail
 ENV_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pve-microvm-env.sh"
 [ -f "$ENV_HELPER" ] || ENV_HELPER=/usr/share/pve-microvm/pve-microvm-env.sh
 source "$ENV_HELPER"
+source "${ENV_HELPER%/*}/lib/vm-safety.sh"
 pve_microvm_env exo-template
 
 
@@ -43,6 +44,8 @@ while [ $# -gt 0 ]; do
         *) die "Unknown option: $1" ;;
     esac
 done
+
+pve_microvm_require_free_id "$VMID" || die "cannot confirm VM ID $VMID is free"
 
 WORKDIR=$(mktemp -d)
 trap "rm -rf '$WORKDIR'" EXIT
@@ -162,8 +165,6 @@ mkfs.ext4 -F -L microvm-root -d "$R" "$RAW" >/dev/null 2>&1
 
 # ── Create PVE VM ────────────────────────────────────────────────
 log "Creating template VM $VMID..."
-qm destroy "$VMID" --purge 2>/dev/null || true
-
 qm create "$VMID" \
   --machine microvm \
   --memory 4096 \

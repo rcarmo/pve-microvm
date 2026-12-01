@@ -19,6 +19,7 @@ set -euo pipefail
 ENV_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pve-microvm-env.sh"
 [ -f "$ENV_HELPER" ] || ENV_HELPER=/usr/share/pve-microvm/pve-microvm-env.sh
 source "$ENV_HELPER"
+source "${ENV_HELPER%/*}/lib/vm-safety.sh"
 pve_microvm_env template
 
 
@@ -232,7 +233,7 @@ Options:
   --no-ssh           Skip OpenSSH server installation
   --no-agent         Skip QEMU guest agent installation
   --list             List existing microvm templates
-  --refresh          Re-fetch image even if template exists
+  --refresh          Accepted for compatibility; the VM ID must still be free
   --help             Show this help
 
 Profiles:
@@ -286,7 +287,6 @@ list_templates() {
     done
 }
 
-REFRESH=0
 ACTION="create"
 
 require_value() {
@@ -327,7 +327,7 @@ while [[ $# -gt 0 ]]; do
         --no-ssh)      INSTALL_SSH=0; shift ;;
         --no-agent)    INSTALL_AGENT=0; shift ;;
         --list)        ACTION="list"; shift ;;
-        --refresh)     REFRESH=1; shift ;;
+        --refresh)     shift ;;
         --help|-h)     usage 0 ;;
         *)             die "unknown argument: $1" ;;
     esac
@@ -358,18 +358,9 @@ if [ "$ACTION" = "list" ]; then
     exit 0
 fi
 
-# Check if template already exists
-if qm config "$TEMPLATE_VMID" >/dev/null 2>&1; then
-    if [ "$REFRESH" -eq 0 ]; then
-        log "Template VM $TEMPLATE_VMID already exists. Use --refresh to recreate."
-        exit 0
-    fi
-    # Never interpret an arbitrary VMID as a disposable template.
-    qm config "$TEMPLATE_VMID" | grep -q '^template: 1$' \
-        || die "refusing to refresh non-template VM $TEMPLATE_VMID"
-    [ "$(qm status "$TEMPLATE_VMID")" = "status: stopped" ] \
-        || die "refusing to refresh running template $TEMPLATE_VMID"
-fi
+# Never replace a VM or template. An explicit refresh still needs a free ID.
+pve_microvm_require_free_id "$TEMPLATE_VMID" \
+    || die "cannot confirm VM ID $TEMPLATE_VMID is free; select a free ID with --vmid"
 
 # Validate tools
 for tool in skopeo umoci qemu-img mkfs.ext4 findmnt awk; do
@@ -384,17 +375,12 @@ if [ ! -f "$KERNEL" ]; then
     log "Using host kernel: $KERNEL"
 fi
 
-# Refuse unusable storage before deleting a template or pulling/building images.
+# Refuse unusable storage before pulling or building images.
 # OSv is diskless; gokrazy only prints external build instructions.
 case "${IMAGE,,}" in
     osv*|gokrazy*) ;;
     *) validate_template_storage || die "storage '$STORAGE' cannot accept VM disks; select an enabled image store with --storage" ;;
 esac
-
-if [ "$REFRESH" -eq 1 ] && qm config "$TEMPLATE_VMID" >/dev/null 2>&1; then
-    log "Removing existing template $TEMPLATE_VMID"
-    qm destroy "$TEMPLATE_VMID" --purge || die "cannot remove template $TEMPLATE_VMID"
-fi
 
 log "Creating microvm template from $IMAGE"
 log "  VMID:    $TEMPLATE_VMID"

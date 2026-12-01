@@ -11,7 +11,9 @@ Create VM and Create CT. It opens a dialog with:
 - VM ID (auto-populated from cluster)
 - Memory, cores, disk size fields
 
-The same option appears in the node right-click context menu.
+The same option appears in the node right-click context menu. The dialog checks
+the selected ID with Proxmox before launching a shell. The CLI checks again and
+refuses occupied IDs.
 
 ## Microvm VM features
 

@@ -10,32 +10,58 @@ set -euo pipefail
 ENV_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pve-microvm-env.sh"
 [ -f "$ENV_HELPER" ] || ENV_HELPER=/usr/share/pve-microvm/pve-microvm-env.sh
 source "$ENV_HELPER"
+source "${ENV_HELPER%/*}/lib/vm-safety.sh"
 pve_microvm_env benchmark
 
-
 PROG=$(basename "$0")
-VMID="${1:-999}"
-STORAGE="${2:-local-lvm}"
+VMID=999
+STORAGE=local-lvm
 
 log() { echo "[$PROG] $*"; }
+die() { log "ERROR: $*" >&2; exit 1; }
 
-# Clean up
-cleanup() {
-    qm stop "$VMID" >/dev/null 2>&1 || true
-    sleep 2
-    qm destroy "$VMID" --purge >/dev/null 2>&1 || true
-}
+# Preserve the legacy VMID [STORAGE] form as well as the documented flags.
+if [[ $# -gt 0 && $1 != -* ]]; then
+    VMID=$1; shift
+    if [[ $# -gt 0 && $1 != -* ]]; then STORAGE=$1; shift; fi
+fi
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --vmid|--storage)
+            [[ -n ${2:-} && $2 != -* ]] || die "$1 requires a value"
+            if [ "$1" = --vmid ]; then VMID=$2; else STORAGE=$2; fi
+            shift 2 ;;
+        --help|-h)
+            echo "Usage: $PROG [--vmid FREE_VMID] [--storage STORE]"
+            exit 0 ;;
+        *) die "unknown argument: $1" ;;
+    esac
+done
+[ -n "$STORAGE" ] || die "storage must not be empty"
+pve_microvm_require_free_id "$VMID" || die "cannot confirm VM ID $VMID is free"
+RUN_NAME=$(pve_microvm_run_name bench) || die "cannot generate a disposable guest name"
+
+CREATED=0
 WORK=""
-trap 'cleanup; [ -z "$WORK" ] || rm -rf "$WORK"' EXIT
+cleanup() {
+    local rc=$?
+    if [ "$CREATED" -eq 1 ] && ! pve_microvm_dispose_vm "$VMID" "$RUN_NAME"; then
+        log "WARNING: automatic cleanup failed for VM $VMID; inspect it in Proxmox" >&2
+        [ "$rc" -ne 0 ] || rc=1
+    fi
+    [ -z "$WORK" ] || rm -rf "$WORK"
+    exit "$rc"
+}
+trap cleanup EXIT
 
 log "=== pve-microvm benchmark ==="
 log "VMID: $VMID, Storage: $STORAGE"
 echo ""
 
-# Create a minimal VM
-qm destroy "$VMID" --purge >/dev/null 2>&1 || true
+# Proxmox reserves the ID at creation. A collision never arms cleanup.
 qm create "$VMID" --machine microvm --memory 256 --cores 1 \
-  --name bench-microvm --serial0 socket --vga serial0 --agent 1 --tags microvm >/dev/null 2>&1
+  --name "$RUN_NAME" --serial0 socket --vga serial0 --agent 1 --tags microvm
+CREATED=1
 qm set "$VMID" --delete vmgenid --delete smbios1 >/dev/null 2>&1 || true
 
 # Create minimal rootfs

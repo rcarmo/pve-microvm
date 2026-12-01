@@ -5,7 +5,7 @@
 1. Click **Create µVM** (⚡ button in the header toolbar)
 2. Pick an OCI image from the dropdown (or type any image reference)
 3. Choose profile, storage, memory, disk size
-4. Click Create — a terminal opens to build the template
+4. Click Create — Proxmox checks that the VM ID is free before opening the build terminal.
 
 ## Create from CLI
 
@@ -31,12 +31,15 @@ pvesm status
 pve-microvm-template --image debian:trixie-slim --storage <image-storage>
 ```
 
-The tool checks storage before downloading an image or removing a template with
-`--refresh`, and again before disk import. It verifies the imported backing
-volume and attached disk before converting the VM to a template. Import errors
-remain visible. After a failed import, inspect the VM's unused disks before
-retrying; the tool preserves that VM for diagnosis and does not guess a volume
-name or switch storage pools.
+The tool checks storage before downloading an image and again before disk
+import. It verifies the imported backing volume and attached disk before
+converting the VM to a template. Import errors remain visible. After a failed
+import, inspect the VM's unused disks before retrying; the tool preserves that
+VM for diagnosis and does not guess a volume name or switch storage pools.
+
+Template builds require a free cluster VM ID. `--refresh` is accepted for
+compatibility and no longer replaces an existing template. Build and verify the
+replacement at a new ID, then retire the old template separately in Proxmox.
 
 ## Template options
 
@@ -93,6 +96,15 @@ qm destroy 900     # Remove VM + disks
 pve-microvm-run -- uname -a           # Run and destroy
 pve-microvm-run -it --image alpine:3.21   # Interactive
 pve-microvm-run --no-net -- echo "isolated"
+```
+
+The runner and benchmark clean up only the guest they created in the current
+invocation. If the guest is renamed, moved to another node, protected or
+otherwise cannot be verified, inspect it in Proxmox. The `microvm` tag is not
+proof that a VM can be deleted.
+
+```bash
+pve-microvm-bench --vmid 999 --storage local-lvm  # VM ID must be free
 ```
 
 ## Network configuration

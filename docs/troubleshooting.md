@@ -139,7 +139,7 @@ setting is still correct. See
 The failed build can leave an incomplete VM and an `unusedN` disk. Check
 `qm config <vmid>` before retrying. Use the fixed tool with a free VM ID and
 inspect the incomplete VM separately before deleting anything. `--refresh`
-requires a completed, stopped template and does not resume a partial build.
+no longer replaces a template or resumes a partial build.
 
 ## Linked qcow2 clone drops into the initrd or BusyBox
 

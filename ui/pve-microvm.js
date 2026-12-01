@@ -726,8 +726,7 @@
                         text: 'Create',
                         iconCls: 'fa fa-bolt',
                         formBind: true,
-                        handler: function () {
-                            var form = win.down('form') || win;
+                        handler: function (createButton) {
                             var values = {};
                             win.query('field').forEach(function (f) {
                                 if (f.name && f.getValue) values[f.name] = f.getValue();
@@ -759,28 +758,46 @@
                                 ' --profile ' + profile +
                                 ' --cores ' + cores;
 
-                            win.close();
-
-                            // Open an xterm.js shell to run the command
-                            // Use the node shell with a custom command
-                            var url = Ext.Object.toQueryString({
-                                console: 'shell',
-                                xtermjs: 1,
-                                node: node,
-                                cmd: cmd,
-                            });
-                            var termWin = window.open('?' + url, '_blank',
+                            // Open the window during the click to avoid popup blocking.
+                            // Do not launch the shell until PVE confirms the ID is free.
+                            var terminal = window.open('about:blank', '_blank',
                                 'toolbar=no,location=no,status=no,menubar=no,resizable=yes,width=800,height=500');
-
-                            // Also show the command for manual use
-                            Ext.Msg.show({
-                                title: '\u26a1 Creating \u00b5VM ' + vmid,
-                                msg: '<p>A terminal window is opening to build your microvm.</p>' +
-                                     '<p>If the terminal does not open, run this on the node:</p>' +
-                                     '<pre style="background:#1a1a2e;color:#e0e0e0;padding:10px;border-radius:4px;margin-top:8px;' +
-                                     'font-size:12px;overflow-x:auto;white-space:pre-wrap">' + Ext.htmlEncode(cmd) + '</pre>',
-                                buttons: Ext.Msg.OK,
-                                icon: Ext.Msg.INFO,
+                            createButton.setDisabled(true);
+                            Proxmox.Utils.API2Request({
+                                url: '/cluster/nextid',
+                                method: 'GET',
+                                params: { vmid: vmid },
+                                success: function () {
+                                    if (win.destroyed) {
+                                        if (terminal && !terminal.closed) terminal.close();
+                                        return;
+                                    }
+                                    win.close();
+                                    var url = Ext.Object.toQueryString({
+                                        console: 'shell',
+                                        xtermjs: 1,
+                                        node: node,
+                                        cmd: cmd,
+                                    });
+                                    if (terminal && !terminal.closed) {
+                                        terminal.location.href = new URL('?' + url, window.location.href).href;
+                                    }
+                                    Ext.Msg.show({
+                                        title: '\u26a1 Creating \u00b5VM ' + vmid,
+                                        msg: '<p>If the terminal does not open, run this on the node:</p>' +
+                                             '<pre style="background:#1a1a2e;color:#e0e0e0;padding:10px;border-radius:4px;margin-top:8px;' +
+                                             'font-size:12px;overflow-x:auto;white-space:pre-wrap">' + Ext.htmlEncode(cmd) + '</pre>',
+                                        buttons: Ext.Msg.OK,
+                                        icon: Ext.Msg.INFO,
+                                    });
+                                },
+                                failure: function () {
+                                    if (terminal && !terminal.closed) terminal.close();
+                                    if (win.destroyed) return;
+                                    createButton.setDisabled(false);
+                                    Ext.Msg.alert('VM ID unavailable',
+                                        'Proxmox could not confirm that the VM ID is free. Check the ID or retry.');
+                                },
                             });
                         },
                     },

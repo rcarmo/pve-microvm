@@ -34,7 +34,7 @@ cleanup_build
         assert work.exists() == (mode != 'clear'), mode
 
 runner = Path('tools/pve-microvm-run').read_text()
-assert runner.index('qm clone ') < runner.index('trap cleanup EXIT') < runner.index('qm set ')
+assert runner.index('trap cleanup EXIT') < runner.index('qm clone ') < runner.index('CREATED=1') < runner.index('qm set ')
 python = runner.split('python3 -c "', 1)[1].rsplit('"', 1)[0]
 for response, code in [('{"exitcode":7,"out-data":"hello"}', 7),
                        ('{"exitcode":0}', 0), ('not JSON', 1), ('{}', 1), ('[]', 1), ('{"exitcode":true}', 1)]:
@@ -42,26 +42,9 @@ for response, code in [('{"exitcode":7,"out-data":"hello"}', 7),
                             capture_output=True)
     assert result.returncode == code, (response, result.returncode)
 
-# Execute refresh safety checks with an existing non-template and failed destroy.
-block = script[script.index('# Check if template already exists'):script.index('# Validate tools')]
-for template in (False, True):
-    result = subprocess.run(['bash', '-c', '''
-set -euo pipefail
-TEMPLATE_VMID=123; REFRESH=1
-log() { :; }
-die() { echo "$*" >&2; exit 1; }
-qm() {
- case "$1" in
- config) echo "template: ''' + ('1' if template else '0') + '''";;
- status) echo 'status: stopped';;
- *) exit 99;;
- esac
-}
-''' + block], capture_output=True, text=True)
-    assert result.returncode == (0 if template else 1)
-assert 'qm destroy "$TEMPLATE_VMID" --purge || die' in script
+assert 'qm destroy ' not in script
 assert 'curl -fL --retry 3 "$NFRONT_URL" -o "$NFRONT_GZ"' in script
-print('audit regressions passed: bind-mount cleanup, failed inventory, refresh guards, exit codes, clone cleanup, 9Front download')
+print('audit regressions passed: bind-mount cleanup, guest exit codes, clone cleanup ordering, 9Front download')
 
 # Run the actual embedded QemuServer patcher on an unsupported layout.
 patcher = Path('tools/pve-microvm-patch').read_text()
