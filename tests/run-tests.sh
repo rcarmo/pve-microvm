@@ -156,8 +156,33 @@ EOF
     return "$rc"
 }
 
+test_debian_guest_setup() (
+    local tmp ROOTFS_DIR=/guest INSTALL_SSH=1 INSTALL_AGENT=0 IMAGE=fixture block
+    tmp=$(mktemp -d) || return 1
+    trap 'rm -rf "$tmp"' EXIT
+    die() { printf '%s\n' "$*" >&2; exit 1; }
+    pve_microvm_chroot() {
+        [ "$1 $2 $3 $4" = '/guest /bin/bash -s --' ] || return 1
+        shift 4
+        [ "$*" = 'iproute2 isc-dhcp-client systemd systemd-sysv ca-certificates curl dbus udev openssh-server' ] || return 1
+        cat > "$tmp/guest-setup"
+    }
+    # Exercise the actual invocation without installing packages or chrooting.
+    block=$(sed -n '/^    # Build package list based on profile flags$/,/^    # Conditional services --/p' tools/pve-microvm-template)
+    eval "$block" || return 1
+    bash -n "$tmp/guest-setup" 2>"$tmp/syntax-errors" && [ ! -s "$tmp/syntax-errors" ] \
+        && grep -Fxq '        apt-get install -y -qq --no-install-recommends "$@"' "$tmp/guest-setup" \
+        && grep -Fq '"$$ADDRESS" "$$GATEWAY" "$${DNS:-1.1.1.1}"' "$tmp/guest-setup" \
+        && grep -Fxq 'STATICEOF' "$tmp/guest-setup" || return 1
+    # A failed guest command must stop setup rather than report success.
+    pve_microvm_chroot() { return 42; }
+    (eval "$block") 2>"$tmp/failed" && return 1
+    grep -Fxq 'apt package installation failed for fixture' "$tmp/failed"
+)
+
 run_test "audit safety and guest exit regressions" python3 tests/test-audit-regressions.py
 run_test "template storage and import validation" python3 tests/test-template-storage.py
+run_test "Debian template passes package arguments and literal guest setup" test_debian_guest_setup
 
 log "Shell syntax"
 for script in \

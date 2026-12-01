@@ -186,8 +186,10 @@ my ($store, $vmid, $volid) = @ARGV;
 my $cfg = PVE::Storage::config();
 my ($sid) = PVE::Storage::parse_volume_id($volid);
 die "imported volume is on unexpected storage\n" unless $sid eq $store;
-my ($type, $name, $owner) = PVE::Storage::parse_volname($cfg, $volid);
-die "imported volume is not a disk owned by this VM\n" unless $type eq 'images' && defined($owner) && $owner == $vmid;
+my ($type, undef, $owner) = PVE::Storage::parse_volname($cfg, $volid);
+# Storage API 17 split the legacy 'images' volume type into specific guest types.
+my $is_vm_disk = defined($type) && ($type eq 'vm-vol' || $type eq 'images');
+die "imported volume is not a disk owned by this VM\n" unless $is_vm_disk && defined($owner) && $owner == $vmid;
 my $size = PVE::Storage::volume_size_info($cfg, $volid);
 die "imported backing volume is missing or empty\n" unless defined($size) && $size > 0;
 IMPORTCHECK
@@ -813,18 +815,18 @@ APTSRC
     fi
 
     # Build package list based on profile flags
-    PKGS="iproute2 isc-dhcp-client systemd systemd-sysv ca-certificates curl dbus udev"
-    [ "$INSTALL_SSH" -eq 1 ] && PKGS="$PKGS openssh-server"
-    [ "$INSTALL_AGENT" -eq 1 ] && PKGS="$PKGS qemu-guest-agent"
-    log "Packages: $PKGS"
+    PKGS=(iproute2 isc-dhcp-client systemd systemd-sysv ca-certificates curl dbus udev)
+    [ "$INSTALL_SSH" -eq 1 ] && PKGS+=(openssh-server)
+    [ "$INSTALL_AGENT" -eq 1 ] && PKGS+=(qemu-guest-agent)
+    log "Packages: ${PKGS[*]}"
 
-    # Install packages. Keep package-manager failures visible and fatal; a
-    # template without its requested base packages is not usable output.
-    if ! pve_microvm_chroot "$ROOTFS_DIR" /bin/bash -c "
+    # Pass package names as arguments and leave the guest script literal:
+    # its unit file has its own quoting and variable expansion.
+    if ! pve_microvm_chroot "$ROOTFS_DIR" /bin/bash -s -- "${PKGS[@]}" <<'DEBIANSETUP'; then
         set -e
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq
-        apt-get install -y -qq --no-install-recommends $PKGS
+        apt-get install -y -qq --no-install-recommends "$@"
 
         # Enable essential services
         systemctl enable serial-getty@ttyS0.service 2>/dev/null || true
@@ -857,7 +859,7 @@ ConditionPathExists=/etc/microvm-static-net
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c '. /etc/microvm-static-net && mkdir -p /etc/systemd/network && printf "[Match]\nName=eth* en*\n\n[Network]\nDHCP=no\nAddress=$$ADDRESS\nGateway=$$GATEWAY\nDNS=$${DNS:-1.1.1.1}\n" > /etc/systemd/network/10-static.network && rm -f /etc/systemd/network/20-microvm-dhcp.network'
+ExecStart=/bin/sh -c '. /etc/microvm-static-net && mkdir -p /etc/systemd/network && printf "[Match]\\nName=eth* en*\\n\\n[Network]\\nDHCP=no\\nAddress=%%s\\nGateway=%%s\\nDNS=%%s\\n" "$$ADDRESS" "$$GATEWAY" "$${DNS:-1.1.1.1}" > /etc/systemd/network/10-static.network && rm -f /etc/systemd/network/20-microvm-dhcp.network'
 
 [Install]
 WantedBy=sysinit.target
@@ -875,7 +877,7 @@ STATICEOF
         # Clean up
         apt-get clean 2>/dev/null || true
         rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
-    "; then
+DEBIANSETUP
         die "apt package installation failed for $IMAGE"
     fi
 

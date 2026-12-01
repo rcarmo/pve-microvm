@@ -38,8 +38,11 @@ sub storage_info { my ($cfg,$content,$sid)=@_;return {$sid=>{enabled=>1,active=>
 sub parse_volume_id { return split /:/,$_[0],2; }
 sub parse_volname {
  my ($cfg,$volid)=@_;
- my ($owner)=$volid=~/vm-(\d+)/;
- return ('images','root',$owner);
+ my (undef, $name) = parse_volume_id($volid);
+ # Directory storage takes the owner from the directory in the volname.
+ my ($owner) = $name =~ m{^(\d+)/};
+ ($owner) = $name =~ /^vm-(\d+)/ if !defined($owner);
+ return ($ENV{MOCK_TYPE}, $name, $owner);
 }
 sub volume_size_info { return $ENV{MOCK_EMPTY} ? 0 : 1048576; }
 1;
@@ -58,10 +61,15 @@ qm() {
  config)
   if [ -f "$MOCK_STATE" ]; then
    case "$MOCK_MODE" in
-    absent) echo 'name: fixture';;
-    ambiguous) printf 'unused0: pool:vm-9000-disk-1\nunused1: pool:vm-9000-disk-2\n';;
-    other-store) echo 'unused0: other:vm-9000-disk-0';;
-    other-vm) echo 'unused0: pool:vm-9001-disk-0';;
+    absent) echo 'unused2: pool:vm-9000-disk-6';;
+    ambiguous) printf 'unused2: pool:vm-9000-disk-6\nunused0: pool:vm-9000-disk-1\nunused1: pool:vm-9000-disk-2\n';;
+    other-store) printf 'unused2: pool:vm-9000-disk-6\nunused0: other:vm-9000-disk-0\n';;
+    other-vm) printf 'unused2: pool:vm-9000-disk-6\nunused0: pool:vm-9001-disk-0\n';;
+    no-owner) printf 'unused2: pool:vm-9000-disk-6\nunused0: pool:unknown-disk\n';;
+    dir|dir-other-vm)
+      local dir=9000
+      [ "$MOCK_MODE" = dir ] || dir=9001
+      printf 'unused2: pool:vm-9000-disk-6\nunused4: pool:%s/vm-9000-disk-7.qcow2\n' "$dir";;
     changed) echo 'unused4: pool:vm-9000-disk-8';;
     attached)
       if [ -f "$MOCK_ATTACHED" ]; then echo 'scsi0: pool:vm-9000-disk-7,size=1G';
@@ -82,12 +90,13 @@ qm() {
  esac
 }
 '''
-    def run(storage='pool', mode='ok', command='import_template_disk fixture.img --format qcow2', empty=False):
+    def run(storage='pool', mode='ok', command='import_template_disk fixture.img --format qcow2',
+            empty=False, volume_type='images'):
         calls, state, attached = (work / n for n in ('calls', 'state', 'attached'))
         for p in (calls, state, attached):
             p.unlink(missing_ok=True)
         e = dict(env, MOCK_STORAGE=storage, MOCK_MODE=mode, MOCK_CALLS=str(calls),
-                 MOCK_STATE=str(state), MOCK_ATTACHED=str(attached))
+                 MOCK_STATE=str(state), MOCK_ATTACHED=str(attached), MOCK_TYPE=volume_type)
         if empty:
             e['MOCK_EMPTY'] = '1'
         result = subprocess.run(['bash', '-c', prefix+helpers+'\n'+command],
@@ -99,11 +108,28 @@ qm() {
     result, calls = run()
     assert result.returncode == 0, result.stderr
     assert 'importdisk 9000 fixture.img pool --format qcow2' in calls
-    for mode in ('failed','absent','ambiguous','other-store','other-vm','changed'):
-        result, calls = run(mode=mode)
-        assert result.returncode != 0 and 'set ' not in calls, (mode,result.stderr)
-        if mode == 'failed':
-            assert 'real import failure: storage disappeared' in result.stderr
+    result, _ = run(mode='dir', volume_type='vm-vol', command=(
+        'import_template_disk fixture.img --format qcow2; '
+        'test "$IMPORT_VOLID" = pool:9000/vm-9000-disk-7.qcow2'))
+    assert result.returncode == 0, result.stderr
+    import_and_attach = 'import_template_disk fixture.img; attach_template_disk scsi0'
+    for volume_type in ('ct-vol', 'vm-state', 'iso', ''):
+        result, calls = run(mode='dir', volume_type=volume_type, command=import_and_attach)
+        assert result.returncode != 0 and 'not a disk owned' in result.stderr, (volume_type, result.stderr)
+        assert 'set ' not in calls
+    failures = {
+        'failed': 'real import failure: storage disappeared',
+        'absent': 'did not register exactly one new unused volume',
+        'ambiguous': 'did not register exactly one new unused volume',
+        'other-store': 'on unexpected storage',
+        'other-vm': 'not a disk owned',
+        'no-owner': 'not a disk owned',
+        'dir-other-vm': 'not a disk owned',
+        'changed': 'changed a pre-existing unused volume',
+    }
+    for mode, error in failures.items():
+        result, calls = run(mode=mode, command=import_and_attach, volume_type='vm-vol')
+        assert result.returncode != 0 and error in result.stderr and 'set ' not in calls, (mode, result.stderr)
     result, _ = run(empty=True)
     assert result.returncode != 0 and 'missing or empty' in result.stderr
     result, calls = run(mode='attached',command='import_template_disk fixture.img; attach_template_disk scsi0; test "$IMPORT_VOLID" = pool:vm-9000-disk-7')

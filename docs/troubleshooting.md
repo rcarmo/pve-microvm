@@ -128,6 +128,19 @@ qm create <vmid> --machine microvm --memory 256
 pve-oci-import --image alpine:3.21 --vmid <vmid>
 ```
 
+## New template stops at "imported volume ... failed verification"
+
+`pve-microvm` 0.4.3 can reject a valid disk after `qm importdisk` succeeds on
+Proxmox versions that report VM disks as `vm-vol`. The verifier only accepted
+the older `images` volume type. The storage's configured `content images`
+setting is still correct. See
+[issue #27](https://github.com/rcarmo/pve-microvm/issues/27).
+
+The failed build can leave an incomplete VM and an `unusedN` disk. Check
+`qm config <vmid>` before retrying. Use the fixed tool with a free VM ID and
+inspect the incomplete VM separately before deleting anything. `--refresh`
+requires a completed, stopped template and does not resume a partial build.
+
 ## Linked qcow2 clone drops into the initrd or BusyBox
 
 Check the format passed to QEMU:
