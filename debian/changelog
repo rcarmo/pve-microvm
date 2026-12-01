@@ -1,3 +1,13 @@
+pve-microvm (0.4.4-1) trixie; urgency=high
+
+  * Accept the current Proxmox VM disk type when verifying imported disks (#27).
+  * Preserve Debian guest setup quoting and pass package names as arguments.
+  * Refuse occupied VM IDs for template, Exo and benchmark creation (#26).
+  * Verify the disposable guest under the Proxmox config lock before cleanup.
+  * Retain Linux 6.12.113 and the AppArmor default.
+
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Tue, 01 Dec 2026 23:05:00 +0000
+
 pve-microvm (0.4.3-1) trixie; urgency=high
 
   * Check template storage before image builds and refresh deletion (#25).

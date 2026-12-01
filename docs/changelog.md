@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.4 (2026-12-01)
+
+- Accept both current and legacy Proxmox VM disk types when verifying
+  template imports. Fix the Debian guest setup here-document (#27).
+- Require free cluster VM IDs for template, Exo and benchmark creation.
+  `--refresh` no longer replaces an existing template (#26).
+- Check the disposable VM's per-run identity under Proxmox's config lock
+  before benchmark or ephemeral runner cleanup. Do not guess an ID when
+  allocation fails.
+- Retain Linux 6.12.113 and the AppArmor default.
+
 ## 0.4.3 (2026-11-23)
 
 - Validate selected storage before template builds or refresh deletion.
