@@ -179,14 +179,16 @@ mock_dir=$(mktemp -d)
 tmp_out=$(mktemp)
 tmp_err=$(mktemp)
 cleanup_parser() { rm -rf "$mock_dir" "$tmp_out" "$tmp_err"; }
-trap cleanup_parser EXIT
+cleanup_ownership() { [ -z "${own_root:-}" ] || rm -rf "$own_root"; }
+trap 'cleanup_parser; cleanup_ownership' EXIT
 
 cat > "$mock_dir/qm" <<'MOCKQM'
 #!/bin/sh
 case "$1" in
   config)
-    # Pretend the template already exists so pve-microvm-template exits after
-    # parsing and validation, before any destructive/create path.
+    # Pretend an owned template already exists so pve-microvm-template exits
+    # after parsing and validation, before any destructive/create path.
+    printf 'template: 1\ntags: microvm,template\n'
     exit 0
     ;;
   list)
@@ -246,6 +248,119 @@ run_test "nonnumeric cores fails" parser_fail --memory 256 --cores nope
 run_test "zero cores fails" parser_fail --memory 256 --cores 0
 run_test "unknown argument fails" parser_fail --bogus
 run_test "unknown profile fails" parser_fail --profile enormous
+
+log "VM ownership guard"
+own_root=$(mktemp -d)
+mkdir -p "$own_root/bin" "$own_root/fix"
+cat > "$own_root/bin/qm" <<'MOCKQM'
+#!/bin/bash
+echo "qm $*" >> "$QM_LOG"
+case "$1" in
+  config)
+    [ -f "$QM_FIX/$2.conf" ] || exit 1
+    cat "$QM_FIX/$2.conf" ;;
+  status)
+    [ -f "$QM_FIX/$2.conf" ] || exit 1
+    echo "status: ${QM_STATUS:-stopped}" ;;
+  *) : ;;
+esac
+MOCKQM
+chmod +x "$own_root/bin/qm"
+cat > "$own_root/bin/pvesh" <<'MOCKPVESH'
+#!/bin/bash
+echo "${QM_NEXTID:-118}"
+MOCKPVESH
+chmod +x "$own_root/bin/pvesh"
+
+# 115: somebody else's template, 116: ours (tagged), 117: owned leftover VM,
+# 118: somebody else's running VM.
+printf 'template: 1\nname: windows-template\n' > "$own_root/fix/115.conf"
+printf 'template: 1\ntags: microvm,template\nname: microvm-trixie\n' > "$own_root/fix/116.conf"
+printf 'tags: microvm\nname: bench-leftover\n' > "$own_root/fix/117.conf"
+printf 'name: customer-db\n' > "$own_root/fix/118.conf"
+
+test_vm_ownership_helpers() {
+    (
+        export PATH="$own_root/bin:$PATH" QM_LOG="$own_root/log-helpers" QM_FIX="$own_root/fix"
+        : > "$QM_LOG"
+        # shellcheck disable=SC1091
+        source tools/lib/vm-ownership.sh
+
+        pve_microvm_vm_owned 116 || exit 1
+        pve_microvm_vm_has_tag 116 template || exit 1
+        pve_microvm_vm_is_template 116 || exit 1
+        pve_microvm_vm_is_stopped 116 || exit 1
+        pve_microvm_vm_exists 118 || exit 1
+
+        ! pve_microvm_vm_owned 115 || exit 1
+        ! pve_microvm_vm_owned 118 || exit 1
+        ! pve_microvm_vm_is_template 118 || exit 1
+
+        pve_microvm_require_reusable 999 || exit 1
+        pve_microvm_require_reusable 117 || exit 1
+        ! pve_microvm_require_reusable 115 replace 2>/dev/null || exit 1
+        ! pve_microvm_require_reusable 116 replace 2>/dev/null || exit 1
+        ! pve_microvm_require_reusable 118 replace 2>/dev/null || exit 1
+    )
+}
+
+test_template_refuses_foreign_vmid() {
+    (
+        export PATH="$own_root/bin:$PATH" QM_LOG="$own_root/log-template" QM_FIX="$own_root/fix"
+        : > "$QM_LOG"
+        if ./tools/pve-microvm-template --vmid 115 >"$own_root/out-template" 2>&1; then
+            return 1
+        fi
+        if ./tools/pve-microvm-template --refresh --vmid 115 >>"$own_root/out-template" 2>&1; then
+            return 1
+        fi
+        ! grep -q '^qm destroy' "$QM_LOG" || return 1
+        grep -q "not tagged 'microvm'" "$own_root/out-template"
+    )
+}
+
+test_template_refresh_keeps_owned_template() {
+    (
+        export PATH="$own_root/bin:$PATH" QM_LOG="$own_root/log-template-ok" QM_FIX="$own_root/fix"
+        : > "$QM_LOG"
+        # An owned, stopped template is a no-op without --refresh.
+        ./tools/pve-microvm-template --vmid 116 >"$own_root/out-template-ok" 2>&1 || return 1
+        ! grep -q '^qm destroy' "$QM_LOG" || return 1
+        grep -q 'already exists' "$own_root/out-template-ok"
+    )
+}
+
+test_bench_refuses_foreign_vmid() {
+    (
+        export PATH="$own_root/bin:$PATH" QM_LOG="$own_root/log-bench" QM_FIX="$own_root/fix"
+        : > "$QM_LOG"
+        if ./tools/pve-microvm-bench --vmid 118 >"$own_root/out-bench" 2>&1; then
+            return 1
+        fi
+        ! grep -q '^qm destroy' "$QM_LOG" || return 1
+        ! grep -q '^qm create' "$QM_LOG" || return 1
+        grep -q 'refusing to destroy VM 118' "$own_root/out-bench"
+    )
+}
+
+test_run_refuses_used_vmid() {
+    (
+        export PATH="$own_root/bin:$PATH" QM_LOG="$own_root/log-run" QM_FIX="$own_root/fix"
+        : > "$QM_LOG"
+        if ./tools/pve-microvm-run -- echo hi >"$own_root/out-run" 2>&1; then
+            return 1
+        fi
+        ! grep -q '^qm clone' "$QM_LOG" || return 1
+        ! grep -q '^qm destroy' "$QM_LOG" || return 1
+        grep -q 'already in use' "$own_root/out-run"
+    )
+}
+
+run_test "ownership helpers only trust tagged VMs" test_vm_ownership_helpers
+run_test "template refuses a foreign VMID" test_template_refuses_foreign_vmid
+run_test "template keeps an owned template without --refresh" test_template_refresh_keeps_owned_template
+run_test "bench refuses a foreign VMID" test_bench_refuses_foreign_vmid
+run_test "run refuses an occupied VM ID" test_run_refuses_used_vmid
 
 log "GUI/CLI contract"
 run_test "wizard-generated flags are accepted by pve-microvm-template" python3 - <<'PY'

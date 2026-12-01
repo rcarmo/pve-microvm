@@ -748,39 +748,63 @@
                                 return;
                             }
 
-                            // Build the template command
-                            var cmd = 'pve-microvm-template' +
-                                ' --image ' + image +
-                                ' --vmid ' + vmid +
-                                ' --name ' + name +
-                                ' --storage ' + storage +
-                                ' --memory ' + memory +
-                                ' --disk-size ' + disksize +
-                                ' --profile ' + profile +
-                                ' --cores ' + cores;
+                            // Build the command and open the console. Only
+                            // reached after /cluster/nextid confirmed that the
+                            // VMID is free, so a typo cannot point the build at
+                            // another guest.
+                            var proceed = function () {
+                                // Build the template command
+                                var cmd = 'pve-microvm-template' +
+                                    ' --image ' + image +
+                                    ' --vmid ' + vmid +
+                                    ' --name ' + name +
+                                    ' --storage ' + storage +
+                                    ' --memory ' + memory +
+                                    ' --disk-size ' + disksize +
+                                    ' --profile ' + profile +
+                                    ' --cores ' + cores;
 
-                            win.close();
+                                win.close();
 
-                            // Open an xterm.js shell to run the command
-                            // Use the node shell with a custom command
-                            var url = Ext.Object.toQueryString({
-                                console: 'shell',
-                                xtermjs: 1,
-                                node: node,
-                                cmd: cmd,
-                            });
-                            var termWin = window.open('?' + url, '_blank',
-                                'toolbar=no,location=no,status=no,menubar=no,resizable=yes,width=800,height=500');
+                                // Open an xterm.js shell to run the command
+                                // Use the node shell with a custom command
+                                var url = Ext.Object.toQueryString({
+                                    console: 'shell',
+                                    xtermjs: 1,
+                                    node: node,
+                                    cmd: cmd,
+                                });
+                                var termWin = window.open('?' + url, '_blank',
+                                    'toolbar=no,location=no,status=no,menubar=no,resizable=yes,width=800,height=500');
 
-                            // Also show the command for manual use
-                            Ext.Msg.show({
-                                title: '\u26a1 Creating \u00b5VM ' + vmid,
-                                msg: '<p>A terminal window is opening to build your microvm.</p>' +
-                                     '<p>If the terminal does not open, run this on the node:</p>' +
-                                     '<pre style="background:#1a1a2e;color:#e0e0e0;padding:10px;border-radius:4px;margin-top:8px;' +
-                                     'font-size:12px;overflow-x:auto;white-space:pre-wrap">' + Ext.htmlEncode(cmd) + '</pre>',
-                                buttons: Ext.Msg.OK,
-                                icon: Ext.Msg.INFO,
+                                // Also show the command for manual use
+                                Ext.Msg.show({
+                                    title: '\u26a1 Creating \u00b5VM ' + vmid,
+                                    msg: '<p>A terminal window is opening to build your microvm.</p>' +
+                                         '<p>If the terminal does not open, run this on the node:</p>' +
+                                         '<pre style="background:#1a1a2e;color:#e0e0e0;padding:10px;border-radius:4px;margin-top:8px;' +
+                                         'font-size:12px;overflow-x:auto;white-space:pre-wrap">' + Ext.htmlEncode(cmd) + '</pre>',
+                                    buttons: Ext.Msg.OK,
+                                    icon: Ext.Msg.INFO,
+                                });
+                            };
+
+                            // /cluster/nextid answers 400 "already in use" for a
+                            // VMID that belongs to an existing guest.
+                            Proxmox.Utils.API2Request({
+                                url: '/cluster/nextid',
+                                method: 'GET',
+                                params: { vmid: vmid },
+                                success: proceed,
+                                failure: function (response) {
+                                    if (response.status === 400) {
+                                        Ext.Msg.alert('VMID in use',
+                                            'VM ' + Ext.htmlEncode(String(vmid)) + ' already exists. ' +
+                                            'Choose a free VM ID; existing guests are never replaced.');
+                                    } else {
+                                        Ext.Msg.alert('Error', response.htmlStatus);
+                                    }
+                                },
                             });
                         },
                     },

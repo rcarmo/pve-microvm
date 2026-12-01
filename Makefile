@@ -35,6 +35,7 @@ install-internal:
 	install -m 755 tools/pve-microvm-patch $(DESTDIR)/usr/share/pve-microvm/
 	install -d $(DESTDIR)/usr/share/pve-microvm/lib
 	install -m 644 tools/lib/project-tmp.sh $(DESTDIR)/usr/share/pve-microvm/lib/
+	install -m 644 tools/lib/vm-ownership.sh $(DESTDIR)/usr/share/pve-microvm/lib/
 	install -m 644 tools/pve-microvm-env.sh $(DESTDIR)/usr/share/pve-microvm/
 	install -m 644 tools/MicroVM.pm $(DESTDIR)/usr/share/pve-microvm/
 	install -m 644 doc/microvm-defaults.conf $(DESTDIR)/usr/share/pve-microvm/

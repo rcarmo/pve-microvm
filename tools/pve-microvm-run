@@ -12,10 +12,15 @@
 set -euo pipefail
 
 # Source-tree and installed tools share the same explicit host mapping.
-ENV_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pve-microvm-env.sh"
+TOOL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_HELPER="$TOOL_DIR/pve-microvm-env.sh"
 [ -f "$ENV_HELPER" ] || ENV_HELPER=/usr/share/pve-microvm/pve-microvm-env.sh
 source "$ENV_HELPER"
 pve_microvm_env ephemeral
+
+OWNERSHIP_HELPER="$TOOL_DIR/lib/vm-ownership.sh"
+[ -f "$OWNERSHIP_HELPER" ] || OWNERSHIP_HELPER=/usr/share/pve-microvm/lib/vm-ownership.sh
+source "$OWNERSHIP_HELPER"
 
 
 PROG=$(basename "$0")
@@ -75,9 +80,14 @@ while [[ $# -gt 0 ]]; do
 done
 
 log() { echo "[$PROG] $*" >&2; }
+die() { log "ERROR: $*"; exit 1; }
 
-# Find a free VMID
-VMID=$(pvesh get /cluster/nextid 2>/dev/null || echo 9999)
+# Find a free VM ID. Never guess a fallback: an unrelated guest could live there.
+VMID=$(pvesh get /cluster/nextid 2>/dev/null | tr -d '[:space:]"')
+[[ $VMID =~ ^[0-9]+$ ]] || die "cannot allocate a free VM ID"
+if pve_microvm_vm_exists "$VMID"; then
+    die "VM ID $VMID is already in use"
+fi
 
 # Check if template exists
 if ! qm config "$TEMPLATE_VMID" >/dev/null 2>&1; then
@@ -85,18 +95,28 @@ if ! qm config "$TEMPLATE_VMID" >/dev/null 2>&1; then
     pve-microvm-template --vmid "$TEMPLATE_VMID" --image "$IMAGE" --storage "$STORAGE" --disk-size 2G
 fi
 
-# Clone from template
-log "Cloning template $TEMPLATE_VMID → $VMID"
-qm clone "$TEMPLATE_VMID" "$VMID" --name "microvm-ephemeral-$$" --full >/dev/null 2>&1
-
-# Cleanup on exit
+# Cleanup on exit. Only the clone this run created is destroyed, and only while
+# it still carries the ownership tag.
+CREATED=0
 cleanup() {
-    log "Destroying ephemeral VM $VMID"
-    qm stop "$VMID" >/dev/null 2>&1 || true
-    sleep 2
-    qm destroy "$VMID" --purge >/dev/null 2>&1 || true
+    local rc=$?
+    if [ "$CREATED" -eq 1 ] && pve_microvm_vm_owned "$VMID"; then
+        log "Destroying ephemeral VM $VMID"
+        qm stop "$VMID" >/dev/null 2>&1 || true
+        sleep 2
+        if pve_microvm_vm_owned "$VMID"; then
+            qm destroy "$VMID" --purge >/dev/null 2>&1 || true
+        fi
+    fi
+    return "$rc"
 }
 trap cleanup EXIT
+
+# Clone from template
+log "Cloning template $TEMPLATE_VMID → $VMID"
+qm clone "$TEMPLATE_VMID" "$VMID" --name "microvm-ephemeral-$$" --full >/dev/null 2>&1 \
+    || die "cannot clone template $TEMPLATE_VMID to VM $VMID"
+CREATED=1
 
 # Configure
 qm set "$VMID" --memory "$MEMORY" --cores "$CORES" --tags "microvm,ephemeral" >/dev/null 2>&1

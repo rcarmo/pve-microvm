@@ -34,7 +34,10 @@ cleanup_build
         assert work.exists() == (mode != 'clear'), mode
 
 runner = Path('tools/pve-microvm-run').read_text()
-assert runner.index('qm clone ') < runner.index('trap cleanup EXIT') < runner.index('qm set ')
+# The exit trap is installed before the clone so an interrupted run cannot leave
+# a VM behind, and the clone only counts as ours after it succeeded.
+assert runner.index('trap cleanup EXIT') < runner.index('qm clone ') < runner.index('qm set ')
+assert 'CREATED=1' in runner and 'pve_microvm_vm_owned "$VMID"' in runner
 python = runner.split('python3 -c "', 1)[1].rsplit('"', 1)[0]
 for response, code in [('{"exitcode":7,"out-data":"hello"}', 7),
                        ('{"exitcode":0}', 0), ('not JSON', 1), ('{}', 1), ('[]', 1), ('{"exitcode":true}', 1)]:
@@ -42,23 +45,36 @@ for response, code in [('{"exitcode":7,"out-data":"hello"}', 7),
                             capture_output=True)
     assert result.returncode == code, (response, result.returncode)
 
-# Execute refresh safety checks with an existing non-template and failed destroy.
+# Execute refresh safety checks: a foreign VM, an owned non-template and an
+# owned template. Only the owned template may be purged by --refresh.
 block = script[script.index('# Check if template already exists'):script.index('# Validate tools')]
-for template in (False, True):
-    result = subprocess.run(['bash', '-c', '''
+with tempfile.TemporaryDirectory() as tmp:
+    bindir = Path(tmp) / 'bin'
+    bindir.mkdir()
+    qm_mock = bindir / 'qm'
+    qm_mock.write_text(
+        '#!/bin/bash\n'
+        'case "$1" in\n'
+        "config) printf '%s\\n' \"$QM_CONFIG\" ;;\n"
+        "status) echo 'status: stopped' ;;\n"
+        '*) exit 99 ;;\n'
+        'esac\n')
+    qm_mock.chmod(0o755)
+    base_env = dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}')
+    for config, expected in [
+        ('template: 1', 1),                  # foreign template, no ownership tag
+        ('tags: microvm\ntemplate: 0', 1),   # owned, but not a template
+        ('tags: microvm\ntemplate: 1', 0),   # owned template
+    ]:
+        result = subprocess.run(['bash', '-c', '''
 set -euo pipefail
+source tools/lib/vm-ownership.sh
 TEMPLATE_VMID=123; REFRESH=1
 log() { :; }
 die() { echo "$*" >&2; exit 1; }
-qm() {
- case "$1" in
- config) echo "template: ''' + ('1' if template else '0') + '''";;
- status) echo 'status: stopped';;
- *) exit 99;;
- esac
-}
-''' + block], capture_output=True, text=True)
-    assert result.returncode == (0 if template else 1)
+''' + block], capture_output=True, text=True,
+            env=dict(base_env, QM_CONFIG=config))
+        assert result.returncode == expected, (config, result.returncode, result.stderr)
 assert 'qm destroy "$TEMPLATE_VMID" --purge || die' in script
 assert 'curl -fL --retry 3 "$NFRONT_URL" -o "$NFRONT_GZ"' in script
 print('audit regressions passed: bind-mount cleanup, failed inventory, refresh guards, exit codes, clone cleanup, 9Front download')

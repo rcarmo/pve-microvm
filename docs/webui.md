@@ -13,6 +13,10 @@ Create VM and Create CT. It opens a dialog with:
 
 The same option appears in the node right-click context menu.
 
+Before anything is built, the dialog asks `/cluster/nextid` about the selected
+VM ID. An occupied ID is refused, so the button cannot take over an existing
+guest.
+
 ## Microvm VM features
 
 When a VM uses `machine: microvm`:

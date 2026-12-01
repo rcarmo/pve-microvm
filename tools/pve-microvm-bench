@@ -7,35 +7,92 @@
 set -euo pipefail
 
 # Source-tree and installed tools share the same explicit host mapping.
-ENV_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pve-microvm-env.sh"
+TOOL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_HELPER="$TOOL_DIR/pve-microvm-env.sh"
 [ -f "$ENV_HELPER" ] || ENV_HELPER=/usr/share/pve-microvm/pve-microvm-env.sh
 source "$ENV_HELPER"
 pve_microvm_env benchmark
 
+OWNERSHIP_HELPER="$TOOL_DIR/lib/vm-ownership.sh"
+[ -f "$OWNERSHIP_HELPER" ] || OWNERSHIP_HELPER=/usr/share/pve-microvm/lib/vm-ownership.sh
+source "$OWNERSHIP_HELPER"
 
 PROG=$(basename "$0")
-VMID="${1:-999}"
-STORAGE="${2:-local-lvm}"
+VMID=999
+STORAGE="local-lvm"
 
 log() { echo "[$PROG] $*"; }
+die() { log "ERROR: $*" >&2; exit 1; }
 
-# Clean up
-cleanup() {
-    qm stop "$VMID" >/dev/null 2>&1 || true
-    sleep 2
-    qm destroy "$VMID" --purge >/dev/null 2>&1 || true
+usage() {
+    cat <<EOF
+Usage: $PROG [--vmid VMID] [--storage STORE]
+
+Measures boot time and resource overhead with a disposable microvm. An
+existing VM is reused only when it is tagged 'microvm' and is not a template.
+
+Options:
+  --vmid VMID       VM ID to use (default: $VMID)
+  --storage STORE   PVE storage for the test disk (default: $STORAGE)
+  --help            Show this help
+EOF
+    exit "${1:-0}"
 }
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --vmid)
+            [ $# -ge 2 ] || die "--vmid requires a value"
+            VMID=$2; shift 2 ;;
+        --storage)
+            [ $# -ge 2 ] || die "--storage requires a value"
+            STORAGE=$2; shift 2 ;;
+        --help|-h) usage 0 ;;
+        -*) die "unknown option: $1" ;;
+        *)  VMID=$1; shift ;;   # legacy positional form
+    esac
+done
+
+[[ $VMID =~ ^[0-9]+$ ]] || die "invalid VM ID: '$VMID'"
+[ -n "$STORAGE" ] || die "missing storage"
+
 WORK=""
-trap 'cleanup; [ -z "$WORK" ] || rm -rf "$WORK"' EXIT
+CREATED=0
+
+cleanup() {
+    local rc=$?
+    if [ "$CREATED" -eq 1 ] \
+        && pve_microvm_vm_owned "$VMID" \
+        && ! pve_microvm_vm_is_template "$VMID"; then
+        qm stop "$VMID" >/dev/null 2>&1 || true
+        sleep 2
+        if pve_microvm_vm_owned "$VMID"; then
+            qm destroy "$VMID" --purge >/dev/null 2>&1 || true
+        fi
+    fi
+    [ -z "$WORK" ] || rm -rf "$WORK"
+    return "$rc"
+}
+trap cleanup EXIT
 
 log "=== pve-microvm benchmark ==="
 log "VMID: $VMID, Storage: $STORAGE"
 echo ""
 
+# A VMID that holds somebody else's guest is never purged. Only an owned,
+# non-template leftover from an earlier benchmark run may be replaced.
+if pve_microvm_vm_exists "$VMID"; then
+    pve_microvm_require_reusable "$VMID" destroy || exit 1
+    log "Removing leftover benchmark VM $VMID"
+    qm stop "$VMID" >/dev/null 2>&1 || true
+    qm destroy "$VMID" --purge >/dev/null 2>&1 || true
+fi
+
 # Create a minimal VM
-qm destroy "$VMID" --purge >/dev/null 2>&1 || true
 qm create "$VMID" --machine microvm --memory 256 --cores 1 \
-  --name bench-microvm --serial0 socket --vga serial0 --agent 1 --tags microvm >/dev/null 2>&1
+  --name bench-microvm --serial0 socket --vga serial0 --agent 1 --tags microvm >/dev/null 2>&1 \
+  || die "cannot create VM $VMID"
+CREATED=1
 qm set "$VMID" --delete vmgenid --delete smbios1 >/dev/null 2>&1 || true
 
 # Create minimal rootfs

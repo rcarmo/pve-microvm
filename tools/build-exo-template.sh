@@ -18,11 +18,15 @@
 set -euo pipefail
 
 # Source-tree and installed tools share the same explicit host mapping.
-ENV_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pve-microvm-env.sh"
+TOOL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_HELPER="$TOOL_DIR/pve-microvm-env.sh"
 [ -f "$ENV_HELPER" ] || ENV_HELPER=/usr/share/pve-microvm/pve-microvm-env.sh
 source "$ENV_HELPER"
 pve_microvm_env exo-template
 
+OWNERSHIP_HELPER="$TOOL_DIR/lib/vm-ownership.sh"
+[ -f "$OWNERSHIP_HELPER" ] || OWNERSHIP_HELPER=/usr/share/pve-microvm/lib/vm-ownership.sh
+source "$OWNERSHIP_HELPER"
 
 VMID=9020
 STORAGE="local-lvm"
@@ -31,6 +35,7 @@ NAME="microvm-exo-cpu"
 TAGS="microvm,exo,inference"
 KERNEL="/usr/share/pve-microvm/vmlinuz"
 INITRD="/usr/share/pve-microvm/initrd"
+REFRESH=0
 
 log()  { echo "[exo-template] $*"; }
 die()  { echo "[exo-template] ERROR: $*" >&2; exit 1; }
@@ -40,9 +45,12 @@ while [ $# -gt 0 ]; do
         --vmid)   VMID="$2"; shift 2 ;;
         --storage) STORAGE="$2"; shift 2 ;;
         --name)   NAME="$2"; shift 2 ;;
+        --refresh) REFRESH=1; shift ;;
         *) die "Unknown option: $1" ;;
     esac
 done
+
+[[ $VMID =~ ^[0-9]+$ ]] || die "invalid VM ID: '$VMID'"
 
 WORKDIR=$(mktemp -d)
 trap "rm -rf '$WORKDIR'" EXIT
@@ -162,7 +170,15 @@ mkfs.ext4 -F -L microvm-root -d "$R" "$RAW" >/dev/null 2>&1
 
 # ── Create PVE VM ────────────────────────────────────────────────
 log "Creating template VM $VMID..."
-qm destroy "$VMID" --purge 2>/dev/null || true
+# Only an owned leftover or an owned template replaced with --refresh may be
+# purged. A foreign guest at this VMID is refused, never deleted.
+if pve_microvm_vm_exists "$VMID"; then
+    if ! { pve_microvm_vm_owned "$VMID" && pve_microvm_vm_is_template "$VMID" && [ "$REFRESH" -eq 1 ]; }; then
+        pve_microvm_require_reusable "$VMID" replace || die "refusing to replace VMID $VMID"
+    fi
+    qm stop "$VMID" >/dev/null 2>&1 || true
+    qm destroy "$VMID" --purge 2>/dev/null || true
+fi
 
 qm create "$VMID" \
   --machine microvm \

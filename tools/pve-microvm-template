@@ -16,10 +16,15 @@
 set -euo pipefail
 
 # Source-tree and installed tools share the same explicit host mapping.
-ENV_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pve-microvm-env.sh"
+TOOL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_HELPER="$TOOL_DIR/pve-microvm-env.sh"
 [ -f "$ENV_HELPER" ] || ENV_HELPER=/usr/share/pve-microvm/pve-microvm-env.sh
 source "$ENV_HELPER"
 pve_microvm_env template
+
+OWNERSHIP_HELPER="$TOOL_DIR/lib/vm-ownership.sh"
+[ -f "$OWNERSHIP_HELPER" ] || OWNERSHIP_HELPER=/usr/share/pve-microvm/lib/vm-ownership.sh
+source "$OWNERSHIP_HELPER"
 
 
 PROG=$(basename "$0")
@@ -357,15 +362,18 @@ if [ "$ACTION" = "list" ]; then
 fi
 
 # Check if template already exists
-if qm config "$TEMPLATE_VMID" >/dev/null 2>&1; then
+if pve_microvm_vm_exists "$TEMPLATE_VMID"; then
+    # Never interpret an arbitrary VMID as a template of ours. The ownership
+    # tag proves this project created it; only --refresh then purges it.
+    pve_microvm_vm_owned "$TEMPLATE_VMID" \
+        || die "refusing to use VMID $TEMPLATE_VMID: it exists and is not tagged 'microvm', so pve-microvm did not create it"
     if [ "$REFRESH" -eq 0 ]; then
         log "Template VM $TEMPLATE_VMID already exists. Use --refresh to recreate."
         exit 0
     fi
-    # Never interpret an arbitrary VMID as a disposable template.
     qm config "$TEMPLATE_VMID" | grep -q '^template: 1$' \
         || die "refusing to refresh non-template VM $TEMPLATE_VMID"
-    [ "$(qm status "$TEMPLATE_VMID")" = "status: stopped" ] \
+    pve_microvm_vm_is_stopped "$TEMPLATE_VMID" \
         || die "refusing to refresh running template $TEMPLATE_VMID"
 fi
 

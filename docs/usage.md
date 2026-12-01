@@ -5,7 +5,11 @@
 1. Click **Create µVM** (⚡ button in the header toolbar)
 2. Pick an OCI image from the dropdown (or type any image reference)
 3. Choose profile, storage, memory, disk size
-4. Click Create — a terminal opens to build the template
+4. Click Create — a node shell opens with the build command pasted; press Enter
+
+An occupied VM ID is rejected before anything starts. The dialog never takes
+over an existing guest, and the tools below refuse to purge a VM they did not
+create (see [Deletion safety](#deletion-safety)).
 
 ## Create from CLI
 
@@ -37,6 +41,13 @@ volume and attached disk before converting the VM to a template. Import errors
 remain visible. After a failed import, inspect the VM's unused disks before
 retrying; the tool preserves that VM for diagnosis and does not guess a volume
 name or switch storage pools.
+
+Recreating an existing template requires `--refresh`. It is accepted only for
+a stopped template that carries the `microvm` tag this project sets:
+
+```bash
+pve-microvm-template --image debian:trixie-slim --vmid 9000 --refresh
+```
 
 ## Template options
 
@@ -94,6 +105,37 @@ pve-microvm-run -- uname -a           # Run and destroy
 pve-microvm-run -it --image alpine:3.21   # Interactive
 pve-microvm-run --no-net -- echo "isolated"
 ```
+
+The runner asks the cluster for a free VM ID and aborts if that ID is already
+in use. It never falls back to a guessed ID, and its exit trap destroys only
+the clone it created in that run.
+
+## Benchmarking
+
+```bash
+pve-microvm-bench --vmid 999 --storage local-lvm
+```
+
+The benchmark works with a disposable VM. An existing VM at that ID is reused
+only when it is tagged `microvm` and is **not** a template; anything else is
+refused before a VM is created or destroyed.
+
+## Deletion safety
+
+Every creation path tags its VM with `microvm`. All tools treat that tag as the
+ownership marker:
+
+| Operation | Requirement |
+|---|---|
+| `pve-microvm-template --refresh` | existing VM is a **stopped template** tagged `microvm` |
+| `pve-microvm-template` (no `--refresh`) | an occupied VM ID is refused unless it is our template, which is then left alone |
+| `pve-microvm-bench` | an existing VM ID is reused only when tagged `microvm` and not a template |
+| `pve-microvm-run` | clone target must be free; the exit trap destroys only that clone |
+| Web UI **Create µVM** | occupied VM IDs are refused before the shell command runs |
+
+A VM without the tag - a customer guest, a restore, a hand-made template - is
+never stopped, purged or silently reused because its VM ID was picked. Delete
+such a VM yourself (`qm destroy <vmid>`) if you really want to free the ID.
 
 ## Network configuration
 
