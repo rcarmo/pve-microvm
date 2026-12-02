@@ -48,7 +48,7 @@ esac
     mock_initrd.write_text('initrd')
     (work / 'busybox').symlink_to(mock)
     (work / 'file').symlink_to(mock)
-    for cmd in ('pvesh', 'qm', 'mktemp', 'skopeo', 'mount', 'pve-microvm-template'):
+    for cmd in ('pvesh', 'qm', 'mktemp', 'skopeo', 'umoci', 'qemu-img', 'socat', 'mkfs.ext4', 'findmnt', 'mount', 'pve-microvm-template'):
         (work / cmd).symlink_to(mock)
     pve = work / 'PVE/API2'
     pve.mkdir(parents=True)

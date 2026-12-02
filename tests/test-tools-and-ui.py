@@ -369,7 +369,9 @@ with tempfile.TemporaryDirectory(prefix="pve-mvm-", dir="/tmp") as td:
                 time.sleep(0.05)
             assert state.exists(), relay.poll()
             if replacement:
-                agent.unlink(); agent.write_text("new identity")
+                next_agent = td / "agent-replaced.sock"
+                next_agent.write_text("new identity")
+                next_agent.replace(agent)
             else:
                 fake_qemu.terminate(); fake_qemu.wait(timeout=15)
             assert relay.wait(timeout=15) == 0

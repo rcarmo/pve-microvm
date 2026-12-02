@@ -140,7 +140,8 @@ import json, os, selectors, signal, socket, sys, tempfile, time
 expected_cid, port, agent_path = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
 qemu_pid, qemu_starttime = int(sys.argv[4]), sys.argv[5]
 state_path, vmid = sys.argv[6], int(sys.argv[7])
-agent_identity = (os.stat(agent_path).st_dev, os.stat(agent_path).st_ino)
+_st0 = os.stat(agent_path)
+agent_identity = (_st0.st_mode, _st0.st_dev, _st0.st_ino, _st0.st_ctime_ns)
 selector = selectors.DefaultSelector()
 sessions = {}
 running = True
@@ -248,7 +249,7 @@ try:
             break
         try:
             stat_result = os.stat(agent_path)
-            if (stat_result.st_dev, stat_result.st_ino) != agent_identity:
+            if (stat_result.st_mode, stat_result.st_dev, stat_result.st_ino, stat_result.st_ctime_ns) != agent_identity:
                 break
         except OSError:
             break
