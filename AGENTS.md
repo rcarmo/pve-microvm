@@ -59,6 +59,9 @@ The patching model is invasive by design, so every change must be reversible, id
 * Do not rebase published history.
 * Keep commits outcome-focused: one logical fix or feature per commit.
 * For release builds, update `debian/changelog`, tag `vX.Y.Z`, push the commit and tag, then let GitHub Actions publish assets.
+* Before tagging, run `make test-profile` and analyse and discard the captures as described above. Release CI runs `make test` in parallel with the kernel job, and publishes only after both pass.
+* The kernel job saves tested outputs on `main` when kernel build inputs change. Releases reuse an exact cache hit, then rerun the config and boot checks. A cache miss builds from source.
+* To retry an unpublished tag with the current release workflow, run `gh workflow run build.yml --ref main -f tag=vX.Y.Z`. This checks out the existing tag; do not move it to pick up CI changes.
 * Installation instructions should not hardcode package versions. Prefer commands that resolve the latest release asset dynamically.
 * After a release asset is published, test on one non-critical node first before pushing to the rest of the cluster.
 
@@ -113,7 +116,7 @@ changing `TMPDIR`, with the packaged `tools/lib/project-tmp.sh` resolver:
 * Guest `/tmp` tmpfs mounts and in-image package paths are guest runtime state,
   not host build scratch. Do not replace them with workspace paths.
 * Pre-release profiling scratch uses `runs/tests/<run-id>/profiles/`, which
-  is disposable and separate from source. `make test` captures
+  is disposable and separate from source. `make test-profile` captures
   Callgrind CPU instructions and Memcheck allocation trees in paired equivalent
   full-suite passes (Valgrind cannot combine these tools). Both are analysed
   then deleted after a run; instruction counts are not wall-clock latency samples.

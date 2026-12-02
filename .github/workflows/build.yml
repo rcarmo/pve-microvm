@@ -3,76 +3,131 @@ name: Release
 on:
   push:
     tags: ['v*']
+    branches: [main]
+    paths:
+      - 'kernel/**'
+      - 'Makefile'
+      - 'tools/pve-microvm-env.sh'
+      - 'tools/lib/project-tmp.sh'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (vX.Y.Z), without moving or recreating it
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   test:
     name: Run test suite
+    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      source-sha: ${{ steps.source.outputs.sha }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
+
+      - name: Record source commit
+        id: source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Configure project scratch root
         run: |
           echo "PROJECT_TMP_BASE=$RUNNER_TEMP" >> "$GITHUB_ENV"
           echo "PROJECT_TMP_ROOT=$RUNNER_TEMP/pve-microvm" >> "$GITHUB_ENV"
 
-      - name: Install profiling tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq valgrind qemu-system-x86 shellcheck dpkg-dev debhelper fakeroot build-essential
+      - name: Install test dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq qemu-system-x86 shellcheck dpkg-dev debhelper fakeroot build-essential
 
       - name: Verify release tag matches debian/changelog
         run: |
           pkg_ver=$(dpkg-parsechangelog -S Version | cut -d- -f1)
-          test "v${pkg_ver}" = "${GITHUB_REF_NAME}" || {
-            echo "Tag ${GITHUB_REF_NAME} does not match changelog version ${pkg_ver}" >&2
+          test "v${pkg_ver}" = "${RELEASE_TAG}" || {
+            echo "Tag ${RELEASE_TAG} does not match changelog version ${pkg_ver}" >&2
             exit 1
           }
 
+      # Paired CPU and allocation profiling remains a pre-tag maintainer check.
       - name: Run tests
-        run: make test-profile
-
-      - name: Upload concise test profiling conclusions
-        if: always()
-        uses: actions/upload-artifact@v5
-        with:
-          name: test-conclusions
-          path: docs/profiling/
-          retention-days: 14
+        run: make test
 
   build-kernel:
-    name: Build microvm kernel
+    name: Build or restore microvm kernel
+    if: github.ref_type == 'tag' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    needs: test
+    timeout-minutes: 30
+    outputs:
+      source-sha: ${{ steps.source.outputs.sha }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
+
+      - name: Record source commit
+        id: source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Configure project scratch root
         run: |
           echo "PROJECT_TMP_BASE=$RUNNER_TEMP" >> "$GITHUB_ENV"
           echo "PROJECT_TMP_ROOT=$RUNNER_TEMP/pve-microvm" >> "$GITHUB_ENV"
 
-      - name: Install build dependencies
+      - name: Restore exact kernel build outputs
+        id: kernel-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/pve-microvm/build/kernel/
+          # Bump the prefix when changing the build environment or output layout.
+          key: kernel-outputs-v1-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('kernel/**', 'Makefile', 'tools/pve-microvm-env.sh', 'tools/lib/project-tmp.sh') }}
+
+      - name: Install boot test dependencies
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
-            build-essential flex bison bc libelf-dev libssl-dev wget \
-            cpio busybox-static qemu-system-x86 erofs-utils iproute2 iptables apparmor apparmor-utils
+            build-essential cpio busybox-static qemu-system-x86 erofs-utils iproute2 iptables apparmor apparmor-utils
 
-      - name: Cache kernel source
-        uses: actions/cache@v5
-        with:
-          path: ${{ runner.temp }}/pve-microvm/cache/kernel/linux-*.tar.xz
-          key: kernel-source-${{ hashFiles('kernel/version') }}
-
-      - name: Build kernel
+      - name: Build kernel on a cache miss
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
         run: |
+          sudo apt-get install -y -qq flex bison bc libelf-dev libssl-dev wget
           make kernel
-          ls -lh "$PROJECT_TMP_ROOT/build/kernel/vmlinuz-microvm" "$PROJECT_TMP_ROOT/build/kernel/initrd-microvm"
-          file "$PROJECT_TMP_ROOT/build/kernel/vmlinuz-microvm"
+
+      - name: Verify required files and kernel config
+        working-directory: ${{ runner.temp }}/pve-microvm/build/kernel/
+        run: |
+          for artifact in vmlinuz-microvm initrd-microvm kernel-config; do
+            test -s "$artifact"
+          done
+          file vmlinuz-microvm
+          for check in landlock erofs network apparmor; do
+            bash "$GITHUB_WORKSPACE/kernel/check-$check.sh" kernel-config
+          done
 
       - name: Boot kernel and verify security, filesystems and TUN routing
         run: bash tests/boot-landlock.sh "$PROJECT_TMP_ROOT/build/kernel/vmlinuz-microvm"
 
+      # Default-branch caches are visible to tag runs; per-tag caches aren't shared.
+      - name: Save tested kernel outputs on main
+        if: github.ref == 'refs/heads/main' && steps.kernel-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/pve-microvm/build/kernel/
+          key: ${{ steps.kernel-cache.outputs.cache-primary-key }}
+
       - name: Upload kernel artifacts
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v5
         with:
           name: kernel-artifacts
@@ -80,14 +135,18 @@ jobs:
             ${{ runner.temp }}/pve-microvm/build/kernel/vmlinuz-microvm
             ${{ runner.temp }}/pve-microvm/build/kernel/initrd-microvm
             ${{ runner.temp }}/pve-microvm/build/kernel/kernel-config
+          if-no-files-found: error
           retention-days: 7
 
   build-deb:
     name: Build Debian package
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     needs: build-kernel
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.build-kernel.outputs.source-sha }}
 
       - name: Configure project scratch root
         run: |
@@ -113,8 +172,8 @@ jobs:
       - name: Verify release tag matches debian/changelog
         run: |
           pkg_ver=$(dpkg-parsechangelog -S Version | cut -d- -f1)
-          test "v${pkg_ver}" = "${GITHUB_REF_NAME}" || {
-            echo "Tag ${GITHUB_REF_NAME} does not match changelog version ${pkg_ver}" >&2
+          test "v${pkg_ver}" = "${RELEASE_TAG}" || {
+            echo "Tag ${RELEASE_TAG} does not match changelog version ${pkg_ver}" >&2
             exit 1
           }
 
@@ -137,17 +196,28 @@ jobs:
         with:
           name: pve-microvm-deb
           path: ${{ runner.temp }}/pve-microvm/build/dist/pve-microvm_*.deb
+          if-no-files-found: error
           retention-days: 7
 
   release:
     name: Create GitHub Release
     runs-on: ubuntu-24.04
-    needs: [build-kernel, build-deb]
+    needs: [test, build-kernel, build-deb]
     permissions:
       contents: write
       packages: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.build-kernel.outputs.source-sha }}
+          persist-credentials: false
+
+      - name: Verify the tested tag still matches the packaged commit
+        env:
+          TESTED_SHA: ${{ needs.test.outputs.source-sha }}
+        run: |
+          git fetch --depth=1 --no-tags origin "refs/tags/${RELEASE_TAG}"
+          [[ $(git rev-parse 'FETCH_HEAD^{commit}') == "$TESTED_SHA" && $(git rev-parse HEAD) == "$TESTED_SHA" ]]
 
       - name: Configure project scratch root
         run: |
@@ -169,6 +239,8 @@ jobs:
       - name: Create release
         uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          fail_on_unmatched_files: true
           files: |
             ${{ runner.temp }}/pve-microvm/build/release/vmlinuz-microvm
             ${{ runner.temp }}/pve-microvm/build/release/initrd-microvm
@@ -178,8 +250,6 @@ jobs:
           draft: false
 
       - name: Publish .deb to GitHub Packages (OCI)
-        env:
-          TAG: ${{ github.ref_name }}
         run: |
           # Route publisher scratch and auth configuration through the same root.
           source tools/pve-microvm-env.sh
@@ -201,8 +271,8 @@ jobs:
           ORAS="$PVE_MICROVM_RUN_DIR/oras"
           cd "$PROJECT_TMP_ROOT/build/release"
           DEB=$(ls pve-microvm_*.deb)
-          "$ORAS" push "ghcr.io/${{ github.repository }}:${TAG}" \
+          "$ORAS" push "ghcr.io/${{ github.repository }}:${RELEASE_TAG}" \
             --artifact-type application/vnd.debian.binary-package \
             "${DEB}:application/vnd.debian.binary-package"
 
-          echo "Published ${DEB} to ghcr.io/${{ github.repository }}:${TAG}"
+          echo "Published ${DEB} to ghcr.io/${{ github.repository }}:${RELEASE_TAG}"

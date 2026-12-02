@@ -414,7 +414,9 @@ def test_release_checksum() -> None:
         "sha256sum -c -",
         "REQUIRE_KERNEL: '1'",
         "dpkg-parsechangelog -S Version | cut -d- -f1",
-        'test "v${pkg_ver}" = "${GITHUB_REF_NAME}"',
+        'test "v${pkg_ver}" = "${RELEASE_TAG}"',
+        "needs: [test, build-kernel, build-deb]",
+        "tag_name: ${{ env.RELEASE_TAG }}",
     )
     missing = [fragment for fragment in required if fragment not in workflow]
     if workflow.count("Verify release tag matches debian/changelog") != 2:
