@@ -1,3 +1,21 @@
+pve-microvm (0.4.5-1) trixie; urgency=high
+
+  * Confine unpacked OCI rootfs paths in-root while supporting merged-/usr and
+    /var/run symlinks; decode findmnt escapes as raw bytes and block imaging
+    when mounts remain.
+  * Replace the open vsock SSH-agent listener with a VM-bound AF_VSOCK selector
+    relay; lock 0700 runtime state and close lock descriptors across daemons.
+  * Validate Web UI wizard inputs with a copyable command dialog, fix Clone
+    guestType and Serial Console actions, and render unsupported Options safely.
+  * Register virtio-mem in QemuServer.pm, enforce 2 MiB alignment and memfd
+    sharing with virtiofs, honour PVE CPU models/flags, fix NetBSD MMIO balloon
+    selection, serialise atomic live patching, and watch index.html.tpl.
+  * Fix OSv template download, minimal/opt-out profile handling, OCI import
+    scsi0 overwrite protection, runner stderr/signal/timeout handling, unified
+    Makefile/Debian installs, release payload/ORAS checks, and initrd rootwait.
+
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Wed, 02 Dec 2026 14:40:00 +0000
+
 pve-microvm (0.4.4-1) trixie; urgency=high
 
   * Accept the current Proxmox VM disk type when verifying imported disks (#27).
@@ -16,7 +34,7 @@ pve-microvm (0.4.3-1) trixie; urgency=high
   * Add bug-report forms requiring PVE and pve-microvm versions.
   * Retain Linux 6.12.113 and the AppArmor default.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Mon, 23 Nov 2026 20:30:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Mon, 23 Nov 2026 20:30:00 +0000
 
 pve-microvm (0.4.2-1) trixie; urgency=high
 
@@ -26,7 +44,7 @@ pve-microvm (0.4.2-1) trixie; urgency=high
   * Test live QMP resize without changing the read-only cloud-init disk.
   * Retain Linux 6.12.113 and the existing AppArmor default.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Tue, 10 Nov 2026 14:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Tue, 10 Nov 2026 14:00:00 +0000
 
 pve-microvm (0.4.1-1) trixie; urgency=high
 
@@ -37,7 +55,7 @@ pve-microvm (0.4.1-1) trixie; urgency=high
   * Keep guest DHCP/static network rules off Docker veth/bridge devices and
     include udev for network device initialisation in standard templates.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Tue, 20 Oct 2026 20:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Tue, 20 Oct 2026 20:00:00 +0000
 
 pve-microvm (0.4.0-1) trixie; urgency=high
 
@@ -50,7 +68,7 @@ pve-microvm (0.4.0-1) trixie; urgency=high
     correct documentation for the active build inputs.
   * Batch temporary/cache directory creation after validating all paths.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Tue, 20 Oct 2026 18:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Tue, 20 Oct 2026 18:00:00 +0000
 
 pve-microvm (0.3.29-1) trixie; urgency=high
 
@@ -60,17 +78,17 @@ pve-microvm (0.3.29-1) trixie; urgency=high
     verification and qemu-server replacement triggers.
   * Exercise branch dispatch, unsupported layouts and rollback guards.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 10 Oct 2026 07:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 10 Oct 2026 07:00:00 +0000
 
 pve-microvm (0.3.28-1) trixie; urgency=medium
 
   * Enable built-in EROFS with LZ4, DEFLATE and ZSTD decompression for
-    AgentsInTheCloud's container image backing store.
+    container image backing stores.
   * Enforce EROFS/decompressor settings after kernel config normalisation.
   * Boot-test plain and LZ4-compressed EROFS mounting, reads and read-only
     protection alongside the existing unprivileged Landlock checks.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Thu, 08 Oct 2026 21:30:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Thu, 08 Oct 2026 21:30:00 +0000
 
 pve-microvm (0.3.27-1) trixie; urgency=high
 
@@ -80,7 +98,7 @@ pve-microvm (0.3.27-1) trixie; urgency=high
   * Fix host temporary/cache environment leaking into guest chroot installs.
   * Dispose pre-release profiling data after analysis; retain concise results.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Wed, 07 Oct 2026 19:30:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Wed, 07 Oct 2026 19:30:00 +0000
 
 pve-microvm (0.3.26-1) trixie; urgency=high
 
@@ -88,14 +106,14 @@ pve-microvm (0.3.26-1) trixie; urgency=high
     deb-systemd-invoke after configure and trigger patching.
   * Exercise both package-hook paths and document interruption recovery.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Wed, 30 Sep 2026 20:06:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Wed, 30 Sep 2026 20:06:00 +0000
 
 pve-microvm (0.3.25-1) trixie; urgency=high
 
   * Audit fixes: guarded cleanup and refresh, verified rollback, strict failure
     handling, and read-only drive protection.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sun, 06 Sep 2026 00:47:49 +0100
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sun, 06 Sep 2026 00:47:49 +0100
 
 pve-microvm (0.3.24-1) trixie; urgency=high
 
@@ -107,7 +125,7 @@ pve-microvm (0.3.24-1) trixie; urgency=high
   * Docs: explain kernel versus udev discovery and guest remediation
   * Supersedes 0.3.17 through 0.3.23 for deployment
 
- -- Rui Carmo <rui.carmo@gmail.com>  Thu, 03 Sep 2026 16:45:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Thu, 03 Sep 2026 16:45:00 +0000
 
 pve-microvm (0.3.23-1) trixie; urgency=high
 
@@ -119,7 +137,7 @@ pve-microvm (0.3.23-1) trixie; urgency=high
   * Validated with a live file-backed qcow2 linked-clone boot on PVE 9.2.x
   * Supersedes 0.3.17 through 0.3.22 for deployment
 
- -- Rui Carmo <rui.carmo@gmail.com>  Thu, 03 Sep 2026 15:30:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Thu, 03 Sep 2026 15:30:00 +0000
 
 pve-microvm (0.3.22-1) trixie; urgency=high
 
@@ -131,7 +149,7 @@ pve-microvm (0.3.22-1) trixie; urgency=high
   * Validated with an AlmaLinux 10.2 full clone on PVE 9.2.6
   * Supersedes 0.3.17 through 0.3.21 for deployment
 
- -- Rui Carmo <rui.carmo@gmail.com>  Mon, 24 Aug 2026 07:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Mon, 24 Aug 2026 07:00:00 +0000
 
 pve-microvm (0.3.21-1) trixie; urgency=high
 
@@ -142,7 +160,7 @@ pve-microvm (0.3.21-1) trixie; urgency=high
   * Docs: add remediation for existing guests with agent restart loops
   * Supersedes 0.3.17 through 0.3.20 for deployment
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 18 Jul 2026 11:05:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 18 Jul 2026 11:05:00 +0000
 
 pve-microvm (0.3.20-1) trixie; urgency=high
 
@@ -152,7 +170,7 @@ pve-microvm (0.3.20-1) trixie; urgency=high
   * Docs: explain long-lived command-builder caching and upgrade behaviour
   * Supersedes 0.3.17 through 0.3.19 for deployment
 
- -- Rui Carmo <rui.carmo@gmail.com>  Fri, 10 Jul 2026 06:05:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Fri, 10 Jul 2026 06:05:00 +0000
 
 pve-microvm (0.3.19-1) trixie; urgency=critical
 
@@ -162,7 +180,7 @@ pve-microvm (0.3.19-1) trixie; urgency=critical
   * Tests: reproduce and heal a three-copy QemuServer fixture
   * Supersedes 0.3.17 and 0.3.18 for deployment
 
- -- Rui Carmo <rui.carmo@gmail.com>  Thu, 09 Jul 2026 20:15:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Thu, 09 Jul 2026 20:15:00 +0000
 
 pve-microvm (0.3.18-1) trixie; urgency=critical
 
@@ -172,7 +190,7 @@ pve-microvm (0.3.18-1) trixie; urgency=critical
   * Tests: execute the embedded patcher twice and assert single insertion
   * Supersedes 0.3.17 for deployment
 
- -- Rui Carmo <rui.carmo@gmail.com>  Thu, 09 Jul 2026 20:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Thu, 09 Jul 2026 20:00:00 +0000
 
 pve-microvm (0.3.17-1) trixie; urgency=high
 
@@ -183,7 +201,7 @@ pve-microvm (0.3.17-1) trixie; urgency=high
   * Docs: add existing-guest D-Bus remediation and no-agent limitation
   * Docs: replace stale release notes and remove unsafe revert-before-apply advice
 
- -- Rui Carmo <rui.carmo@gmail.com>  Thu, 09 Jul 2026 19:45:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Thu, 09 Jul 2026 19:45:00 +0000
 
 pve-microvm (0.3.16-1) trixie; urgency=high
 
@@ -191,14 +209,14 @@ pve-microvm (0.3.16-1) trixie; urgency=high
   * Fix: TUN/TAP and nftables/netfilter options now reach release kernels
   * Tests: verify build-kernel.sh applies the overlay and checks CONFIG_TUN
 
- -- Rui Carmo <rui.carmo@gmail.com>  Tue, 07 Jul 2026 20:05:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Tue, 07 Jul 2026 20:05:00 +0000
 
 pve-microvm (0.3.15-1) trixie; urgency=medium
 
   * Fix: SmolBSD template creation command now uses valid shell line
     continuations and preserves the NetBSD kernel append argument quoting
 
- -- Rui Carmo <rui.carmo@gmail.com>  Tue, 23 Jun 2026 18:20:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Tue, 23 Jun 2026 18:20:00 +0000
 
 pve-microvm (0.3.14-1) trixie; urgency=medium
 
@@ -208,7 +226,7 @@ pve-microvm (0.3.14-1) trixie; urgency=medium
   * Tests: add kernel config contracts for TUN and netfilter coverage
   * Docs: document TUN/TAP and expanded firewall/NAT kernel support
 
- -- Rui Carmo <rui.carmo@gmail.com>  Thu, 18 Jun 2026 20:40:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Thu, 18 Jun 2026 20:40:00 +0000
 
 pve-microvm (0.3.13-1) trixie; urgency=medium
 
@@ -219,7 +237,7 @@ pve-microvm (0.3.13-1) trixie; urgency=medium
   * Docs: add AGENTS.md with development, testing, and PVE upgrade processes
   * CI: add local/CI test suite and gate release workflow on tests
 
- -- Rui Carmo <rui.carmo@gmail.com>  Fri, 12 Jun 2026 19:25:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Fri, 12 Jun 2026 19:25:00 +0000
 
 pve-microvm (0.3.12-1) trixie; urgency=medium
 
@@ -229,7 +247,7 @@ pve-microvm (0.3.12-1) trixie; urgency=medium
   * New: virtio-mem-pci support for fine-grained live memory hot-add/remove
   * Docs: memory management section in configuration.md
 
- -- Rui Carmo <rui.carmo@gmail.com>  Fri, 06 Jun 2026 12:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Fri, 06 Jun 2026 12:00:00 +0000
 
 pve-microvm (0.3.11-1) trixie; urgency=high
 
@@ -240,7 +258,7 @@ pve-microvm (0.3.11-1) trixie; urgency=high
   * Patch script: idempotent (safe for repeated calls)
   * Fixes boot-time config stripping that caused root mount failures
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 31 May 2026 18:30:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 31 May 2026 18:30:00 +0000
 
 pve-microvm (0.3.10-1) trixie; urgency=high
 
@@ -249,7 +267,7 @@ pve-microvm (0.3.10-1) trixie; urgency=high
   * Patches now re-applied to current files without restoring old backups
   * Fixes #7
 
- -- Rui Carmo <rui.carmo@gmail.com>  Tue, 27 May 2026 13:30:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Tue, 27 May 2026 13:30:00 +0000
 
 pve-microvm (0.3.9-1) trixie; urgency=medium
 
@@ -257,7 +275,7 @@ pve-microvm (0.3.9-1) trixie; urgency=medium
   * CI: bump GitHub Actions to v5/v3 (Node.js 22)
   * Docs: Docker kernel requirements, BPF workaround
 
- -- Rui Carmo <rui.carmo@gmail.com>  Thu, 15 May 2026 07:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Thu, 15 May 2026 07:00:00 +0000
 
 pve-microvm (0.3.8-1) trixie; urgency=medium
 
@@ -268,7 +286,7 @@ pve-microvm (0.3.8-1) trixie; urgency=medium
   * Fix: dhclient split-IP prevented on static-configured VMs
   * Templates no longer install cloud-init package (saves ~12 MB)
 
- -- Rui Carmo <rui.carmo@gmail.com>  Mon, 05 May 2026 07:10:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Mon, 05 May 2026 07:10:00 +0000
 
 pve-microvm (0.3.7-1) trixie; urgency=medium
 
@@ -277,7 +295,7 @@ pve-microvm (0.3.7-1) trixie; urgency=medium
   * Fix: microvm-init checks for static config before background DHCP
   * Kernel overlay: add Docker support modules (xt_addrtype, overlay, etc.)
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sun, 04 May 2026 11:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sun, 04 May 2026 11:00:00 +0000
 
 pve-microvm (0.3.6-1) trixie; urgency=high
 
@@ -286,7 +304,7 @@ pve-microvm (0.3.6-1) trixie; urgency=high
   * Wrapped get_object_icon_class override in try/catch
   * Removed statechange listener for Create µVM button
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 03 May 2026 22:45:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 03 May 2026 22:45:00 +0000
 
 pve-microvm (0.3.5-1) trixie; urgency=medium
 
@@ -296,7 +314,7 @@ pve-microvm (0.3.5-1) trixie; urgency=medium
   * UI: SmolBSD in Create µVM dialog
   * 50 shipped features, 21 guest OS types
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sun, 27 Apr 2026 19:15:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sun, 27 Apr 2026 19:15:00 +0000
 
 pve-microvm (0.3.4-1) trixie; urgency=medium
 
@@ -306,7 +324,7 @@ pve-microvm (0.3.4-1) trixie; urgency=medium
   * UI: OpenWrt, OPNsense, 9Front, OSv in Create µVM dialog
   * 49 shipped features, 18 guest OS types
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 26 Apr 2026 13:10:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 26 Apr 2026 13:10:00 +0000
 
 pve-microvm (0.3.3-1) trixie; urgency=high
 
@@ -314,7 +332,7 @@ pve-microvm (0.3.3-1) trixie; urgency=high
   * Fix: sort scsi0 first in drive enumeration (root=/dev/vda guaranteed).
   * Cloud-init ISO now correctly at /dev/vdb on all qemu-server versions.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Fri, 25 Apr 2026 16:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Fri, 25 Apr 2026 16:00:00 +0000
 
 pve-microvm (0.3.2-1) trixie; urgency=high
 
@@ -324,7 +342,7 @@ pve-microvm (0.3.2-1) trixie; urgency=high
     Cloud-init ISO now correctly skipped from virtio-blk devices.
   * Fix: root disk is /dev/vda, cloud-init not mounted as block device.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Fri, 25 Apr 2026 15:30:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Fri, 25 Apr 2026 15:30:00 +0000
 
 pve-microvm (0.3.1-1) trixie; urgency=medium
 
@@ -342,7 +360,7 @@ pve-microvm (0.3.1-1) trixie; urgency=medium
   * dpkg trigger: interest-noawait (fixes upgrade loop)
   * Docs: full audit and alignment with test matrix
 
- -- Rui Carmo <rui.carmo@gmail.com>  Fri, 25 Apr 2026 14:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Fri, 25 Apr 2026 14:00:00 +0000
 
 pve-microvm (0.3.0-1) trixie; urgency=medium
 
@@ -352,9 +370,9 @@ pve-microvm (0.3.0-1) trixie; urgency=medium
   * Ephemeral VMs, benchmarking, Firecracker compatibility.
   * dnf/tdnf/microdnf support for RPM distros.
   * OSv unikernel and gokrazy appliance support.
-  * Azure Linux tested on z83ii.
+  * Azure Linux tested on a 2 GB Atom boundary host.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Thu, 24 Apr 2026 01:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Thu, 24 Apr 2026 01:00:00 +0000
 
 pve-microvm (0.2.0-1) trixie; urgency=medium
 
@@ -368,7 +386,7 @@ pve-microvm (0.2.0-1) trixie; urgency=medium
   * Fix: DHCP fallback service.
   * GUI: conditional panel hiding, one-click clone.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Mon, 21 Apr 2026 08:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Mon, 21 Apr 2026 08:00:00 +0000
 
 pve-microvm (0.1.24-1) trixie; urgency=medium
 
@@ -378,7 +396,7 @@ pve-microvm (0.1.24-1) trixie; urgency=medium
   * Fix: dir/ZFS/NFS storage support in template and OCI import.
   * Fix: guest agent uses custom microvm-agent.service.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Mon, 21 Apr 2026 07:30:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Mon, 21 Apr 2026 07:30:00 +0000
 
 pve-microvm (0.1.23-1) trixie; urgency=medium
 
@@ -386,7 +404,7 @@ pve-microvm (0.1.23-1) trixie; urgency=medium
   * Parse importdisk output for correct volume ID (fixes issue #1 dir storage).
   * Fix guest agent: mask stock service, use custom microvm-agent.service.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sun, 20 Apr 2026 22:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sun, 20 Apr 2026 22:00:00 +0000
 
 pve-microvm (0.1.22-1) trixie; urgency=medium
 
@@ -397,7 +415,7 @@ pve-microvm (0.1.22-1) trixie; urgency=medium
   * Docs: updated for PCIe/initrd/vsock/virtiofs architecture.
   * Docs: project icon, blog post link, known issues.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sun, 20 Apr 2026 10:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sun, 20 Apr 2026 10:00:00 +0000
 
 pve-microvm (0.1.21-1) trixie; urgency=medium
 
@@ -407,7 +425,7 @@ pve-microvm (0.1.21-1) trixie; urgency=medium
   * Kernel config: add VSOCKETS + VIRTIO_FS.
   * Custom microvm-agent service with retry.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 19 Apr 2026 22:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 19 Apr 2026 22:00:00 +0000
 
 pve-microvm (0.1.20-1) trixie; urgency=medium
 
@@ -415,7 +433,7 @@ pve-microvm (0.1.20-1) trixie; urgency=medium
   * Fixes /dev/ttyS0 and /dev/vport* not appearing after boot.
   * Fixes serial-getty timeout and guest agent startup.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 19 Apr 2026 21:30:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 19 Apr 2026 21:30:00 +0000
 
 pve-microvm (0.1.19-1) trixie; urgency=medium
 
@@ -425,7 +443,7 @@ pve-microvm (0.1.19-1) trixie; urgency=medium
   * Disk resize, snapshots, vzdump backup all tested.
   * Defconfig-based kernel with PCIe + initrd.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 19 Apr 2026 21:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 19 Apr 2026 21:00:00 +0000
 
 pve-microvm (0.1.18-1) trixie; urgency=medium
 
@@ -435,7 +453,7 @@ pve-microvm (0.1.18-1) trixie; urgency=medium
   * No initrd needed — all drivers built-in from proper kernel config.
   * PCIe + non-transitional virtio devices.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 19 Apr 2026 19:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 19 Apr 2026 19:00:00 +0000
 
 pve-microvm (0.1.17-1) trixie; urgency=medium
 
@@ -445,7 +463,7 @@ pve-microvm (0.1.17-1) trixie; urgency=medium
   * Revert virtio drivers to built-in (=y) — no initrd needed with PCI.
   * Template: no initrd, root=/dev/vda, direct kernel boot.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 19 Apr 2026 18:30:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 19 Apr 2026 18:30:00 +0000
 
 pve-microvm (0.1.16-1) trixie; urgency=medium
 
@@ -453,7 +471,7 @@ pve-microvm (0.1.16-1) trixie; urgency=medium
   * Remove root= from kernel cmdline — initrd mounts root after loading modules.
   * This forces the kernel to use the initrd, loading all virtio modules.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 19 Apr 2026 17:30:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 19 Apr 2026 17:30:00 +0000
 
 pve-microvm (0.1.15-1) trixie; urgency=medium
 
@@ -462,7 +480,7 @@ pve-microvm (0.1.15-1) trixie; urgency=medium
     so virtio modules never load.
   * Add grep/dmesg/cat/ls/ip to initrd busybox symlinks.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 19 Apr 2026 17:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 19 Apr 2026 17:00:00 +0000
 
 pve-microvm (0.1.14-1) trixie; urgency=medium
 
@@ -470,7 +488,7 @@ pve-microvm (0.1.14-1) trixie; urgency=medium
   * Fix module load order (dependency-aware).
   * Fallback to shell if root mount fails.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 19 Apr 2026 16:30:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 19 Apr 2026 16:30:00 +0000
 
 pve-microvm (0.1.13-1) trixie; urgency=medium
 
@@ -478,7 +496,7 @@ pve-microvm (0.1.13-1) trixie; urgency=medium
   * MicroVM.pm: auto-inject -initrd when using shipped kernel.
   * Guest agent: virtio_console.ko in initrd enables /dev/vport devices.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 19 Apr 2026 16:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 19 Apr 2026 16:00:00 +0000
 
 pve-microvm (0.1.12-1) trixie; urgency=medium
 
@@ -487,7 +505,7 @@ pve-microvm (0.1.12-1) trixie; urgency=medium
   * build-kernel.sh now produces vmlinuz + initrd-microvm.
   * Template uses shipped kernel+initrd (256 MB RAM is enough).
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 19 Apr 2026 15:30:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 19 Apr 2026 15:30:00 +0000
 
 pve-microvm (0.1.11-1) trixie; urgency=medium
 
@@ -495,7 +513,7 @@ pve-microvm (0.1.11-1) trixie; urgency=medium
   * Revert to virtio-mmio devices (host kernel modules handle discovery).
   * Document known issues: mmio discovery, serial buffering.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 19 Apr 2026 15:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 19 Apr 2026 15:00:00 +0000
 
 pve-microvm (0.1.10-1) trixie; urgency=medium
 
@@ -503,7 +521,7 @@ pve-microvm (0.1.10-1) trixie; urgency=medium
   * build-kernel.sh now checks CONFIG_VIRTIO_NET/BALLOON/CONSOLE after olddefconfig
     and re-forces them if dropped.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 19 Apr 2026 14:30:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 19 Apr 2026 14:30:00 +0000
 
 pve-microvm (0.1.9-1) trixie; urgency=medium
 
@@ -512,7 +530,7 @@ pve-microvm (0.1.9-1) trixie; urgency=medium
   * Revert to virtio-mmio devices (faster than PCI, kernel fix is the solution).
   * Update docs: kernel config drift warning, troubleshooting.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 19 Apr 2026 14:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 19 Apr 2026 14:00:00 +0000
 
 pve-microvm (0.1.8-1) trixie; urgency=medium
 
@@ -520,7 +538,7 @@ pve-microvm (0.1.8-1) trixie; urgency=medium
   * Kernel: add CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES=y.
   * Enable systemd-networkd/resolved, guest agent, Docker in template.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 19 Apr 2026 13:30:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 19 Apr 2026 13:30:00 +0000
 
 pve-microvm (0.1.7-1) trixie; urgency=medium
 pve-microvm (0.1.7-1) trixie; urgency=medium
@@ -530,7 +548,7 @@ pve-microvm (0.1.7-1) trixie; urgency=medium
   * Fix: increase default disk to 2G (room for packages).
   * Kernel overlay now includes: iso9660, joliet, vfat, fat, NLS codepages.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 19 Apr 2026 11:30:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 19 Apr 2026 11:30:00 +0000
 
 
   * Cloud-init support: config drive on scsi1, SSH key injection, DHCP.
@@ -539,7 +557,7 @@ pve-microvm (0.1.7-1) trixie; urgency=medium
   * Template tool adds cloud-init drive and default ciuser/ipconfig.
   * Roadmap: SSH agent forwarding, network isolation, egress allow-list.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Sat, 19 Apr 2026 10:45:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 19 Apr 2026 10:45:00 +0000
 
 pve-microvm (0.1.5-1) trixie; urgency=medium
 
@@ -549,35 +567,35 @@ pve-microvm (0.1.5-1) trixie; urgency=medium
   * Add virtio-balloon-device (mmio) — suppresses PVE balloon warning.
   * Default OCI image: debian:trixie-slim (28 MB).
 
- -- Rui Carmo <rui.carmo@gmail.com>  Fri, 18 Apr 2026 19:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Fri, 18 Apr 2026 19:00:00 +0000
 
 pve-microvm (0.1.4-1) trixie; urgency=medium
 
   * Serial console in PVE web UI (vga=serial0).
   * All runtime fixes from live testing on PVE 9.1.7.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Fri, 18 Apr 2026 17:30:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Fri, 18 Apr 2026 17:30:00 +0000
 
 pve-microvm (0.1.3-1) trixie; urgency=medium
 
   * Publish .deb to GitHub Packages (ghcr.io) as OCI artifact.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Fri, 18 Apr 2026 16:45:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Fri, 18 Apr 2026 16:45:00 +0000
 
 pve-microvm (0.1.2-1) trixie; urgency=medium
 
   * Fix kernel inclusion in .deb.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Fri, 18 Apr 2026 16:30:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Fri, 18 Apr 2026 16:30:00 +0000
 
 pve-microvm (0.1.1-1) trixie; urgency=medium
 
   * Fix regex patcher. Tested on live PVE 9 node.
 
- -- Rui Carmo <rui.carmo@gmail.com>  Fri, 18 Apr 2026 15:30:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Fri, 18 Apr 2026 15:30:00 +0000
 
 pve-microvm (0.1.0-1) trixie; urgency=medium
 
   * Initial release targeting Proxmox VE 9.0 (Debian Trixie).
 
- -- Rui Carmo <rui.carmo@gmail.com>  Fri, 18 Apr 2026 13:00:00 +0000
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Fri, 18 Apr 2026 13:00:00 +0000

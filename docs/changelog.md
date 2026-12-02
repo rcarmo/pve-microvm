@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.4.5 (2026-12-02)
+
+- Confine unpacked OCI rootfs writes within the guest root while following
+  in-root merged-`/usr` and `/var/run` symlinks. Decode `findmnt` hex escapes
+  as raw bytes, fail closed on mount-check errors, and block `mkfs.ext4` if
+  mounts remain.
+- Replace the open `socat` vsock SSH-agent listener with a VM-bound `AF_VSOCK`
+  selector relay that checks peer CID, live QEMU `(pid, starttime)` and
+  `SSH_AUTH_SOCK` identity. Lock `0700` runtime state, close inherited lock
+  descriptors on daemon spawns, and locate `/usr/libexec/virtiofsd`.
+- Validate and shell-quote Web UI wizard inputs, present a copyable command
+  dialog with a `Sys.Console`-gated node shell button, pass `guestType: 'qemu'`
+  to `PVE.window.Clone`, fix `Serial Console` invocation, and mark unsupported
+  Options in the column renderer without mutating records.
+- Register `virtio-mem` in `QemuServer.pm`, require 2 MiB alignment and at
+  least 256 MiB base RAM, use `memory-backend-memfd` when `virtiofs` is active,
+  use `virtio-balloon-device` for NetBSD MMIO guests, resolve PVE `cpu` models
+  and flags, tokenise `args` once, serialise atomic live patching under
+  `flock`, and watch `/usr/share/pve-manager/index.html.tpl` via `dpkg` trigger.
+- Restore the missing OSv download, honour `--profile minimal` and explicit
+  `--no-*` flags, protect `pve-oci-import` `scsi0` unless `--replace-root` is
+  set, remove the Exo template's hardcoded root password, separate
+  `pve-microvm-run` `stderr` from JSON `stdout` with timeout/signal support,
+  unify `Makefile` and `debian/rules` installs, verify release kernel payloads
+  and ORAS SHA-256 digests, and honour two-pass `rootwait`/`init=` in the
+  shipped initrd. See [the 2026-12-02 audit](audit-2026-12-02.md).
+
 ## 0.4.4 (2026-12-01)
 
 - Accept both current and legacy Proxmox VM disk types when verifying
@@ -62,7 +89,7 @@
 ## 0.3.28
 
 * Enable EROFS and built-in LZ4, DEFLATE and ZSTD decompression for container
-  images used by AgentsInTheCloud. Validate the generated configuration.
+  images used by container image backing stores. Validate the generated configuration.
 * Extend the isolated boot gate with plain and LZ4-compressed image mounts,
   data reads and read-only enforcement; retain Landlock ABI/confinement tests.
 
