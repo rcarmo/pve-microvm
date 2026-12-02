@@ -39,7 +39,7 @@ PVE::QemuServer::MicroVM (MicroVM.pm) [NEW]
 3. The initrd honours `root=`, `rootwait` and `init=`, then mounts the selected root filesystem
 4. The initrd verifies the requested init and uses `switch_root` to hand off to it
 5. Debian/Ubuntu `standard` and `full` templates configure `eth0` with systemd-networkd and may receive cloud-init data
-6. The guest agent starts on `/dev/vport1p1`
+6. The guest agent discovers its virtio port by name
 7. The serial console is available through the VM's serial socket
 
 ## Device transport
@@ -50,17 +50,17 @@ microvm with `pcie=on` uses PCI non-transitional devices:
 |---|---|---|
 | Block | `virtio-blk-pci-non-transitional` | `/dev/vda` |
 | Network | `virtio-net-pci-non-transitional` | `eth0` |
-| Serial/Agent | `virtio-serial-pci-non-transitional` | `/dev/vport1p1` |
+| Serial/Agent | `virtio-serial-pci-non-transitional` | `org.qemu.guest_agent.0` |
 | Balloon | `virtio-balloon-pci-non-transitional` | memory reporting |
 | vsock | `vhost-vsock-pci-non-transitional` | `/dev/vsock` (CID=VMID+1000) |
 | virtiofs | `vhost-user-fs-pci` | `mount -t virtiofs shared /mnt` |
 | Console | ISA serial (`isa-serial=on`) | `/dev/ttyS0` |
 
-The kernel's built-in virtio-console driver creates the direct guest-agent port
-as `/dev/vport1p1`. Minimal root filesystems may not create the optional named
-udev symlink under `/dev/virtio-ports/`, so generated systemd guests start the
-single packaged agent service against the direct character device. The unit
-waits for the port rather than binding to a udev-generated device unit.
+The kernel's virtio-console driver creates numbered `/dev/vport*` character
+devices. The numbers can change with PCI topology. The agent launcher uses the
+named udev link when present, or matches `org.qemu.guest_agent.0` through
+`/sys/class/virtio-ports` after initrd hand-off. One systemd unit starts the
+agent and does not depend on a udev-generated device unit.
 
 ## Storage support
 

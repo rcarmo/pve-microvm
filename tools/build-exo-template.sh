@@ -5,7 +5,8 @@
 # Models are stored on a separate volume (/models).
 #
 # Usage:
-#   build-exo-template.sh [--vmid 9020] [--storage local-lvm]
+#   build-exo-template.sh --trust-image [--vmid 9020] [--storage local-lvm]
+#   Package setup runs the Debian base image as host root. Use trusted sources.
 #
 # Requirements:
 #   - pve-microvm installed
@@ -27,6 +28,7 @@ pve_microvm_env exo-template
 
 
 VMID=9020
+TRUST_IMAGE=0
 STORAGE="local-lvm"
 DISK_SIZE="2G"
 NAME="microvm-exo-cpu"
@@ -43,6 +45,7 @@ require_arg() {
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --trust-image) TRUST_IMAGE=1; shift ;;
         --vmid)   require_arg "$@"; VMID="$2"; shift 2 ;;
         --storage) require_arg "$@"; STORAGE="$2"; shift 2 ;;
         --name)   require_arg "$@"; NAME="$2"; shift 2 ;;
@@ -50,6 +53,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+[ "$TRUST_IMAGE" -eq 1 ] || die "package setup executes image code as host root; use --trust-image only for a trusted base image"
 [ -n "$STORAGE" ] || die "storage must not be empty"
 pve_microvm_require_free_id "$VMID" || die "cannot confirm VM ID $VMID is free"
 for tool in skopeo umoci mkfs.ext4 findmnt; do

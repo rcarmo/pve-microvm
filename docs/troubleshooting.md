@@ -195,23 +195,20 @@ qm showcmd <vmid> --pretty | grep -E 'virtio-(net|serial|balloon)'
 ls -l /dev/vport* /dev/virtio-ports/*
 ```
 
-`/dev/vport1p1` proves that the virtio-console driver is active. The named
-`/dev/virtio-ports/org.qemu.guest_agent.0` symlink additionally depends on guest
-udev processing and may be absent even when the kernel driver works.
-
-Since v0.3.24, generated systemd guests use one replacement unit named
-`qemu-guest-agent.service`. It waits for `/dev/vport1p1` and starts the packaged
-agent directly, avoiding both the missing-symlink failure and the older
-competing-agent restart loop. Diagnose existing guests with:
+A numeric `/dev/vport*` character device shows that the driver is active.
+Its number can change when devices are added. The udev link
+`/dev/virtio-ports/org.qemu.guest_agent.0` may be absent even when the kernel
+port works. To check the identity and the service, run inside the guest:
 
 ```bash
-systemctl status qemu-guest-agent.service microvm-agent.service --no-pager
+grep -H -x org.qemu.guest_agent.0 /sys/class/virtio-ports/vport*/name
+systemctl status qemu-guest-agent.service --no-pager
 ps -ef | grep '[q]emu-ga'
-ls -l /dev/vport* /dev/virtio-ports/*
 ```
 
-There must be exactly one `qemu-ga` process. See `docs/known-issues.md` for the
-existing-guest replacement unit and EL binary-path note.
+Expect exactly one `qemu-ga` process. If the service uses a fixed device number or a
+legacy `microvm-agent.service` is running, follow the
+[existing-guest repair](known-issues.md#repair-guest-agent-discovery-in-an-existing-guest).
 
 The release workflow prints the final values of `CONFIG_VIRTIO_NET`,
 `CONFIG_VIRTIO_CONSOLE`, and `CONFIG_VIRTIO_BALLOON` after `olddefconfig`; all

@@ -13,5 +13,11 @@
   `minimal` profile skips package setup but still unpacks the image on the
   host. Runtime KVM isolation does not cover image preparation.
 
+In six disposable QEMU cold boots, agent ping, command execution and
+agent-initiated shutdown passed with plain PCIe, `virtio-mem`, and
+`virtio-mem` plus virtiofs, each with and without the named device link. The
+virtiofs cases also read a fixture from the share. This was not a Proxmox
+canary; the smoke guest used a minimal initramfs.
+
 Tracks [#28](https://github.com/rcarmo/pve-microvm/issues/28). An isolated
 builder for untrusted images remains open.

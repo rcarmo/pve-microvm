@@ -131,7 +131,7 @@ sub PVE::QemuConfig::destroy_config { event('release-id'); }
 
     for tool, args in [('pve-microvm-template', ('--trust-image', '--vmid', '123')),
                        ('pve-microvm-template', ('--trust-image', '--vmid', '123', '--refresh')),
-                       ('build-exo-template.sh', ('--vmid', '123')),
+                       ('build-exo-template.sh', ('--trust-image', '--vmid', '123')),
                        ('pve-microvm-bench', ('--vmid', '123', '--storage', 'pool')),
                        ('pve-microvm-bench', ('123', 'pool'))]:
         for mode in ('occupied', 'inventory-failed'):
@@ -155,6 +155,9 @@ sub PVE::QemuConfig::destroy_config { event('release-id'); }
         result, calls = run('pve-microvm-template', 'ok', '--profile', profile, '--image', 'example.invalid/base:stable')
         assert result.returncode != 0 and 'executes image code as host root' in result.stderr, result.stderr
         assert not calls, calls  # No inventory, pull, unpack, chroot or VM mutation.
+    result, calls = run('build-exo-template.sh', 'ok', '--vmid', '9001')
+    assert result.returncode != 0 and 'executes image code as host root' in result.stderr, result.stderr
+    assert not calls, calls
     result, calls = run('pve-microvm-template', 'occupied', '--profile', 'minimal')
     assert result.returncode != 0 and 'is free' in result.stderr, (result.stderr, calls)
     assert len(calls) == 1 and calls[0].startswith('pvesh get /cluster/nextid '), calls
