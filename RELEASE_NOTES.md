@@ -3,7 +3,7 @@
 - **Guest agent:** `qemu-guest-agent` now locates its virtio port by identity,
   even when PCI device numbering changes and the udev symlink is missing.
   The host upgrade leaves existing guest disks unchanged. [Rebuild or repair
-  existing guests and templates](docs/known-issues.md#repair-guest-agent-discovery-in-an-existing-guest).
+  existing guests and templates](https://github.com/rcarmo/pve-microvm/blob/v0.4.6/docs/known-issues.md#repair-guest-agent-discovery-in-an-existing-guest).
 - **Ephemeral runner:** `--image` requires a free template ID. To reuse an
   existing template, select it with `--template` and omit `--image`. New OCI
   templates record the requested reference and pulled manifest digest.
