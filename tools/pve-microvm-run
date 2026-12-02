@@ -2,10 +2,10 @@
 # pve-microvm-run — run a command in an ephemeral microvm (cleaned up after exit)
 #
 # Usage:
-#   pve-microvm-run --image alpine:latest -- echo "hello from microvm"
-#   pve-microvm-run --image debian:trixie-slim --memory 512 -- bash -c "apt install -y curl && curl example.com"
-#   pve-microvm-run --net --image alpine:latest -- sh -c "ip addr && wget -qO- example.com"
-#   pve-microvm-run --image alpine:latest -it   # interactive shell
+#   pve-microvm-run --trust-image --image alpine:latest -- echo "hello from microvm"
+#   pve-microvm-run --trust-image --image debian:trixie-slim --memory 512 -- bash -c "apt install -y curl && curl example.com"
+#   pve-microvm-run --net --trust-image --image alpine:latest -- sh -c "ip addr && wget -qO- example.com"
+#   pve-microvm-run --trust-image --image alpine:latest -it   # interactive shell
 #
 # The VM is created, started, command executed via guest agent, then destroyed.
 
@@ -21,7 +21,10 @@ pve_microvm_env ephemeral
 
 
 PROG=$(basename "$0")
-IMAGE="debian:trixie-slim"
+DEFAULT_IMAGE="debian:trixie-slim"
+IMAGE=""
+EXPLICIT_TEMPLATE=0
+TRUST_IMAGE=0
 MEMORY=256
 CORES=1
 STORAGE="local-lvm"
@@ -37,20 +40,22 @@ Usage: $PROG [OPTIONS] [-- COMMAND...]
 Run a command in an ephemeral microvm. The VM is destroyed after the command exits.
 
 Options:
-  --image IMAGE       OCI image (default: $IMAGE)
+  --image IMAGE       Build from this image; the template VM ID must be free
+  --trust-image       Allow host-root package setup when creating a template
   --memory MB         Memory in MiB (default: $MEMORY)
   --cores N           CPU cores (default: $CORES)
   --storage STORE     PVE storage (default: $STORAGE)
   --no-net            Boot without network
-  --template VMID     Use existing template (default: $TEMPLATE_VMID)
+  --template VMID     Use an existing template, or pick a free ID with --image
+                      (default ID: $TEMPLATE_VMID; default build image: $DEFAULT_IMAGE)
   --timeout SECONDS   Guest command timeout (default: $EXEC_TIMEOUT)
   -it                 Interactive mode (attach serial console)
   --help              Show this help
 
 Examples:
   $PROG -- uname -a
-  $PROG --image alpine:latest -- sh -c "apk add curl && curl example.com"
-  $PROG -it --image alpine:latest
+  $PROG --trust-image --image alpine:latest -- sh -c "apk add curl && curl example.com"
+  $PROG -it --trust-image --image alpine:latest
   $PROG --no-net -- echo "isolated sandbox"
 EOF
     exit "${1:-0}"
@@ -69,12 +74,13 @@ while [[ $# -gt 0 ]]; do
     fi
     case "$1" in
         --image)      require_arg "$@"; IMAGE="$2"; shift 2 ;;
+        --trust-image) TRUST_IMAGE=1; shift ;;
         --memory)     require_arg "$@"; MEMORY="$2"; shift 2 ;;
         --cores)      require_arg "$@"; CORES="$2"; shift 2 ;;
         --storage)    require_arg "$@"; STORAGE="$2"; shift 2 ;;
         --no-net)     NET=0; shift ;;
         --net)        NET=1; shift ;;
-        --template)   require_arg "$@"; TEMPLATE_VMID="$2"; shift 2 ;;
+        --template)   require_arg "$@"; TEMPLATE_VMID="$2"; EXPLICIT_TEMPLATE=1; shift 2 ;;
         --timeout)    require_arg "$@"; EXEC_TIMEOUT="$2"; shift 2 ;;
         -it|--interactive) INTERACTIVE=1; shift ;;
         --help|-h)    usage 0 ;;
@@ -94,10 +100,14 @@ die() { log "ERROR: $*"; exit 1; }
 # Fail before creating anything if cluster inventory is unavailable. Allocate
 # after the template exists so its ID cannot be selected as the clone target.
 pve_microvm_validate_vmid "$TEMPLATE_VMID" || die "invalid template VM ID: $TEMPLATE_VMID"
-if ! template_config=$(qm config "$TEMPLATE_VMID" --current 1 2>/dev/null); then
+if template_config=$(qm config "$TEMPLATE_VMID" --current 1 2>/dev/null); then
+    [ -z "$IMAGE" ] || die "--image requires a free template ID; VM $TEMPLATE_VMID already exists. Omit --image to use an existing template."
+else
+    [ "$EXPLICIT_TEMPLATE" -eq 0 ] || [ -n "$IMAGE" ] || die "cannot inspect template VM $TEMPLATE_VMID; specify --image to create one at a free ID"
     pve_microvm_require_free_id "$TEMPLATE_VMID" || die "cannot inspect template VM $TEMPLATE_VMID or confirm that its ID is free"
+    [ "$TRUST_IMAGE" -eq 1 ] || die "template creation requires --trust-image; package setup runs image code as host root"
     log "No template at VMID $TEMPLATE_VMID. Creating one..."
-    pve-microvm-template --vmid "$TEMPLATE_VMID" --image "$IMAGE" --storage "$STORAGE" --disk-size 2G
+    pve-microvm-template --trust-image --vmid "$TEMPLATE_VMID" --image "${IMAGE:-$DEFAULT_IMAGE}" --storage "$STORAGE" --disk-size 2G
     template_config=$(qm config "$TEMPLATE_VMID" --current 1) || die "cannot inspect new template VM $TEMPLATE_VMID"
 fi
 grep -qx 'template: 1' <<< "$template_config" && grep -Eq '^machine: microvm($|,)' <<< "$template_config" \

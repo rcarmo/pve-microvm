@@ -714,6 +714,12 @@
                         allowBlank: false,
                     },
                     {
+                        xtype: 'checkbox',
+                        name: 'trustImage',
+                        boxLabel: 'I trust this OCI image to run as host root during package setup',
+                        checked: false,
+                    },
+                    {
                         xtype: 'numberfield',
                         name: 'cores',
                         fieldLabel: 'CPU Cores',
@@ -759,6 +765,13 @@
                                 return;
                             }
 
+                            var requiresTrust = profile !== 'minimal' &&
+                                !/^(9front|openwrt|opnsense|osv|smolbsd|gokrazy)/i.test(image);
+                            if (requiresTrust && values.trustImage !== true) {
+                                Ext.Msg.alert('Trusted OCI image required', 'Standard and full setup run image code as host root. Use a trusted base image or select the minimal profile.');
+                                return;
+                            }
+
                             // Build the template command from shell-quoted values.
                             var cmd = 'pve-microvm-template' +
                                 ' --image ' + shellQuote(image) +
@@ -768,7 +781,8 @@
                                 ' --memory ' + shellQuote(memory) +
                                 ' --disk-size ' + shellQuote(disksize) +
                                 ' --profile ' + shellQuote(profile) +
-                                ' --cores ' + shellQuote(cores);
+                                ' --cores ' + shellQuote(cores) +
+                                (requiresTrust ? ' --trust-image' : '');
 
                             createButton.setDisabled(true);
                             Proxmox.Utils.API2Request({

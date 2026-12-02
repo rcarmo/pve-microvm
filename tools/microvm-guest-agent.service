@@ -1,0 +1,12 @@
+[Unit]
+Description=QEMU Guest Agent for microVM
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/microvm-guest-agent
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

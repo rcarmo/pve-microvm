@@ -5,9 +5,9 @@
 # The template VM can be cloned instantly to spin up new microvm guests.
 #
 # Usage:
-#   pve-microvm-template                          # use defaults from config
-#   pve-microvm-template --image ubuntu:22.04     # override image
-#   pve-microvm-template --vmid 9001              # override template VMID
+#   pve-microvm-template --trust-image            # use defaults from config
+#   pve-microvm-template --trust-image --image ubuntu:22.04     # override image
+#   pve-microvm-template --trust-image --vmid 9001              # override template VMID
 #   pve-microvm-template --list                   # list existing microvm templates
 #
 # After creation:
@@ -43,6 +43,7 @@ INSTALL_DOCKER=1
 INSTALL_SSH=1
 INSTALL_AGENT=1
 PROFILE=""
+TRUST_IMAGE=0
 EXPLICIT_NO_DOCKER=0
 EXPLICIT_NO_SSH=0
 EXPLICIT_NO_AGENT=0
@@ -186,6 +187,7 @@ Options:
   --cores N          CPU cores (default: $CORES)
   --bridge BRIDGE    Network bridge (default: $BRIDGE)
   --profile PROFILE  minimal|standard|full (see below)
+  --trust-image      Required for standard/full OCI builds: run image code as host root
   --no-docker        Skip Docker CE installation
   --no-ssh           Skip OpenSSH server installation
   --no-agent         Skip QEMU guest agent installation
@@ -197,6 +199,9 @@ Profiles:
   minimal   — skip package installation and first-boot setup (fastest boot)
   standard  — systemd, cloud-init, DHCP, SSH, guest agent (default)
   full      — standard + Docker CE
+
+Standard/full OCI preparation is a host-root chroot, not a sandbox. Supply
+--trust-image only for a trusted base image. KVM isolation starts at boot.
 
 After creation:
   qm clone $TEMPLATE_VMID <new-vmid> --name my-sandbox
@@ -284,6 +289,7 @@ while [[ $# -gt 0 ]]; do
         --bridge=*)    BRIDGE="${1#*=}"; [ -n "$BRIDGE" ] || die "--bridge requires a value"; shift ;;
         --profile)     PROFILE=$(require_value "$1" "${2:-}"); shift 2 ;;
         --profile=*)   PROFILE="${1#*=}"; [ -n "$PROFILE" ] || die "--profile requires a value"; shift ;;
+        --trust-image) TRUST_IMAGE=1; shift ;;
         --no-docker)   EXPLICIT_NO_DOCKER=1; INSTALL_DOCKER=0; shift ;;
         --no-ssh)      EXPLICIT_NO_SSH=1; INSTALL_SSH=0; shift ;;
         --no-agent)    EXPLICIT_NO_AGENT=1; INSTALL_AGENT=0; shift ;;
@@ -333,6 +339,15 @@ if echo "$IMAGE" | grep -qi '^gokrazy'; then
     log "Then create a q35 VM and import that image using a free VM ID."
     exit 0
 fi
+
+case "${IMAGE,,}" in
+    9front*|openwrt*|opnsense*|osv*|smolbsd*) ;; # separate builders, no OCI chroot
+    *)
+        [[ "$IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/:@-]*$ ]] || die "invalid OCI image reference"
+        [ "$PROFILE" = minimal ] || [ "$TRUST_IMAGE" -eq 1 ] \
+            || die "standard/full OCI preparation executes image code as host root; use --trust-image only for a trusted base image, or choose --profile minimal"
+        ;;
+esac
 
 # Never replace a VM or template. An explicit refresh still needs a free ID.
 pve_microvm_require_free_id "$TEMPLATE_VMID" \
@@ -662,6 +677,9 @@ log "Pulling $IMAGE..."
 FULL_IMAGE="$IMAGE"
 [[ "$FULL_IMAGE" == *"/"* ]] || FULL_IMAGE="docker.io/library/$FULL_IMAGE"
 skopeo copy "docker://$FULL_IMAGE" "oci:$OCI_DIR:latest" >/dev/null 2>&1
+# Record the manifest actually pulled, even if the registry tag later changes.
+IMAGE_DIGEST=$(skopeo inspect --format '{{.Digest}}' "oci:$OCI_DIR:latest") || die "cannot identify the pulled OCI manifest"
+[[ "$IMAGE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || die "invalid OCI manifest digest"
 
 # Step 2: Unpack
 log "Unpacking rootfs..."
@@ -1057,6 +1075,7 @@ fi
 qm create "$TEMPLATE_VMID" \
     --machine microvm \
     --name "$TEMPLATE_NAME" \
+    --description "OCI source: $IMAGE (local manifest $IMAGE_DIGEST)" \
     --memory "$MEMORY" \
     --cores "$CORES" \
     --net0 "virtio,bridge=$BRIDGE" \

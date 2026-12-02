@@ -30,7 +30,8 @@ install-internal:
 	install -m 755 tools/pve-microvm-patch "$(DESTDIR)/usr/share/pve-microvm/"
 	install -m 644 tools/lib/project-tmp.sh tools/lib/vm-safety.sh tools/lib/dispose-vm.pl "$(DESTDIR)/usr/share/pve-microvm/lib/"
 	install -m 644 tools/pve-microvm-env.sh tools/MicroVM.pm "$(DESTDIR)/usr/share/pve-microvm/"
-	install -m 755 tools/microvm-init tools/microvm-setup "$(DESTDIR)/usr/share/pve-microvm/"
+	install -m 755 tools/microvm-init tools/microvm-setup tools/microvm-guest-agent "$(DESTDIR)/usr/share/pve-microvm/"
+	install -m 644 tools/microvm-guest-agent.service "$(DESTDIR)/usr/share/pve-microvm/"
 
 	install -d "$(DESTDIR)/usr/bin"
 	install -m 755 tools/pve-oci-import tools/pve-microvm-template tools/pve-microvm-share tools/pve-microvm-9p \

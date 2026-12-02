@@ -200,7 +200,7 @@ PVE integration (graceful shutdown, IP reporting, fsfreeze for backups).
 Yes, with `--profile full`:
 
 ```bash
-pve-microvm-template --image debian:trixie-slim --vmid 9000 --profile full
+pve-microvm-template --trust-image --image debian:trixie-slim --vmid 9000 --profile full
 ```
 
 The `full` profile installs Docker CE on first boot. The `standard`

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.6 (2026-12-02)
+
+- Discover the guest-agent port by virtio identity and ship a launcher and unit
+  for [repairing existing systemd guests](known-issues.md#repair-guest-agent-discovery-in-an-existing-guest).
+- Reject `--image` when the selected template ID is already in use. Record the
+  original OCI reference and local manifest digest in new template descriptions.
+- Require explicit trust for standard/full host-root OCI preparation through the
+  CLI, ephemeral runner and web wizard. Untrusted builds are not isolated.
+
 ## 0.4.5 (2026-12-02)
 
 - Confine unpacked OCI rootfs writes within the guest root while following

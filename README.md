@@ -24,7 +24,7 @@ coding agents and other semi-trusted workloads.
 | Boot time | ~50 ms | **< 300 ms** | 2–10 s |
 | Overhead | Minimal | **Minimal** | Moderate |
 | Attack surface | Broad (host kernel) | **Minimal (virtio-pcie)** | Broad (emulated PC) |
-| Untrusted code | ⚠️ risky | **✅ safe** | ✅ safe |
+| Guest runtime isolation | Shared host kernel | KVM VM boundary | KVM VM boundary |
 
 **Hardware-isolated VMs with container-like speed**, managed through the same
 Proxmox tools you already use. No new runtime — QEMU's `microvm` machine type
@@ -51,8 +51,8 @@ is already on every PVE node.
 curl -sLO $(curl -s https://api.github.com/repos/rcarmo/pve-microvm/releases/latest | grep browser_download_url | grep '.deb' | cut -d'"' -f4)
 dpkg -i pve-microvm_*.deb
 
-# Create a template from a supported OCI image
-pve-microvm-template --image debian:trixie-slim
+# Create a template from a base image you trust to run as host root
+pve-microvm-template --trust-image --image debian:trixie-slim
 
 # Clone and boot
 qm clone 9000 901 --name my-sandbox --full
@@ -61,8 +61,10 @@ qm terminal 901
 ```
 
 Or use the **Create µVM** button in the PVE web UI. The `standard` and `full`
-OCI template profiles install packages inside a host-root chroot, so use only
-trusted OCI base images.
+OCI template profiles run image code in a **host-root chroot** before KVM
+starts. Only opt in for a trusted base image. The `minimal` profile skips
+chroot package setup; it still unpacks the image on the host. There is no
+isolated untrusted-image build mode.
 
 ---
 

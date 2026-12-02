@@ -11,7 +11,7 @@
 
 ```bash
 # Create a template (one-time)
-pve-microvm-template --image debian:trixie-slim --vmid 9000
+pve-microvm-template --trust-image --image debian:trixie-slim --vmid 9000
 
 # Clone and boot
 qm clone 9000 901 --name my-sandbox --full
@@ -28,7 +28,7 @@ is disabled or unavailable, select a suitable store explicitly:
 
 ```bash
 pvesm status
-pve-microvm-template --image debian:trixie-slim --storage <image-storage>
+pve-microvm-template --trust-image --image debian:trixie-slim --storage <image-storage>
 ```
 
 The tool checks storage before downloading an image and again before disk
@@ -97,9 +97,25 @@ qm destroy 900     # Remove VM + disks
 
 ```bash
 pve-microvm-run -- uname -a           # Run and destroy
-pve-microvm-run -it --image alpine:3.21   # Interactive
+pve-microvm-run --template 9000 -it   # Interactive on an existing template
 pve-microvm-run --no-net -- echo "isolated"
 ```
+
+`--template VMID` selects an existing template. `--image IMAGE` asks the
+runner to create a template at a free ID (9000 by default), even if an existing
+template's description names the same image. To use a different free ID,
+combine both options:
+
+```bash
+pve-microvm-run --trust-image --template 9001 --image debian:trixie-slim -- uname -a
+```
+
+Creation stores the image reference and the pulled local manifest digest in
+the template's description. Reuse an existing template by omitting `--image`.
+Without either option, the runner uses ID 9000; if it is free, the default
+image can be used to create it with `--trust-image`. Template package setup
+runs image code as host root before the guest boots.
+
 
 The runner and benchmark clean up only the guest they created in the current
 invocation. If the guest is renamed, moved to another node, protected or

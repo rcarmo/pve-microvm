@@ -28,7 +28,12 @@ case "$cmd $1" in
         *) echo 123 ;;
     esac ;;
 'qm config')
+    [[ $MODE != no-template || -f $TEMPLATE_CREATED ]] || exit 1
     echo 'machine: microvm'
+    case $MODE in
+        matching-image) echo 'description: OCI source: alpine:latest' ;;
+        other-image) echo 'description: OCI source: debian:stable' ;;
+    esac
     if [[ $MODE = foreign-template ]]; then echo 'template: 0'; else echo 'template: 1'; fi ;;
 'qm create'|'qm clone')
     [[ $MODE != create-failed && $MODE != clone-failed ]] || exit 44
@@ -36,6 +41,9 @@ case "$cmd $1" in
     [[ $1 = --name ]] || exit 99
     printf '%s' "$2" > "$GUEST_NAME" ;;
 'qm set') exit 47 ;;
+'pve-microvm-template --trust-image')
+    [[ $MODE = no-template ]] || exit 98
+    : > "$TEMPLATE_CREATED" ;;
 'file -L') echo 'statically linked' ;;
 'mktemp -d') exit 47 ;; # Stop the benchmark before constructing a rootfs.
 *) exit 99 ;;
@@ -109,18 +117,20 @@ sub PVE::QemuConfig::destroy_config { event('release-id'); }
     guest_name = work / 'guest-name'
     env = dict(os.environ, PATH=f'{work}:{os.environ["PATH"]}',
                PERL5LIB=str(work), CALLS=str(events), GUEST_NAME=str(guest_name),
+               TEMPLATE_CREATED=str(work / "new-template"),
                PVE_MICROVM_KERNEL=str(mock_kernel), PVE_MICROVM_INITRD=str(mock_initrd))
 
     def run(tool, mode, *args):
         events.unlink(missing_ok=True)
         guest_name.unlink(missing_ok=True)
+        (work / "new-template").unlink(missing_ok=True)
         result = subprocess.run(['bash', str(ROOT / 'tools' / tool), *args],
                                 cwd=ROOT, env=dict(env, MODE=mode),
                                 capture_output=True, text=True, timeout=60)
         return result, events.read_text().splitlines() if events.exists() else []
 
-    for tool, args in [('pve-microvm-template', ('--vmid', '123')),
-                       ('pve-microvm-template', ('--vmid', '123', '--refresh')),
+    for tool, args in [('pve-microvm-template', ('--trust-image', '--vmid', '123')),
+                       ('pve-microvm-template', ('--trust-image', '--vmid', '123', '--refresh')),
                        ('build-exo-template.sh', ('--vmid', '123')),
                        ('pve-microvm-bench', ('--vmid', '123', '--storage', 'pool')),
                        ('pve-microvm-bench', ('123', 'pool'))]:
@@ -140,6 +150,31 @@ sub PVE::QemuConfig::destroy_config { event('release-id'); }
     result, calls = run('pve-microvm-bench', 'ok', '123', 'pool')
     assert result.returncode == 47 and calls[-8:] == ['lock', 'load', 'stop', 'registry', 'destroy', 'acl', 'firewall', 'release-id'], (result.stderr, calls)
     assert re.fullmatch(r'microvm-bench-[0-9a-f]{32}', guest_name.read_text())
+
+    for profile in ('standard', 'full'):
+        result, calls = run('pve-microvm-template', 'ok', '--profile', profile, '--image', 'example.invalid/base:stable')
+        assert result.returncode != 0 and 'executes image code as host root' in result.stderr, result.stderr
+        assert not calls, calls  # No inventory, pull, unpack, chroot or VM mutation.
+    result, calls = run('pve-microvm-template', 'occupied', '--profile', 'minimal')
+    assert result.returncode != 0 and 'is free' in result.stderr, (result.stderr, calls)
+    assert len(calls) == 1 and calls[0].startswith('pvesh get /cluster/nextid '), calls
+
+    for mode in ('matching-image', 'other-image', 'ok'):
+        for extra in ((), ('--template', '9001')):
+            result, calls = run('pve-microvm-run', mode, *extra, '--image', 'alpine:latest', '--', 'true')
+            assert result.returncode != 0 and 'requires a free template ID' in result.stderr, result.stderr
+            assert len(calls) == 1 and calls[0].startswith('qm config '), calls
+    result, calls = run('pve-microvm-run', 'no-template', '--template', '9001', '--', 'true')
+    assert result.returncode != 0 and calls == ['qm config 9001 --current 1'], (result.stderr, calls)
+    result, calls = run('pve-microvm-run', 'no-template', '--image', 'alpine:latest', '--', 'true')
+    assert result.returncode != 0 and 'requires --trust-image' in result.stderr, result.stderr
+    assert len(calls) == 2 and not any('clone' in call for call in calls), calls
+    result, calls = run('pve-microvm-run', 'no-template', '--trust-image', '--template', '9001', '--image', 'alpine:latest', '--', 'true')
+    assert result.returncode == 47, (result.stderr, calls)
+    assert 'pve-microvm-template --trust-image --vmid 9001 --image alpine:latest --storage local-lvm --disk-size 2G' in calls, calls
+    assert any(call.startswith('qm clone 9001 123 ') for call in calls), calls
+    result, calls = run('pve-microvm-run', 'matching-image', '--template', '9001', '--', 'true')
+    assert result.returncode == 47 and any(call.startswith('qm clone 9001 123 ') for call in calls), calls
 
     for mode in ('foreign-template', 'inventory-failed', 'bad-allocation', 'clone-failed'):
         result, calls = run('pve-microvm-run', mode, '--', 'true')

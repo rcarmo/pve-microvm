@@ -7,54 +7,42 @@ The `20-microvm-dhcp.network` file matches guest uplinks named `eth*` or `en*`,
 excluding Docker `veth` and bridge interfaces. Non-Enterprise-Linux RPM guests
 use `microvm-dhcp.service` with `dhclient` as their network setup path.
 
-## Guest-agent port discovery (FIXED in v0.3.24)
+## Repair guest-agent discovery in an existing guest
 
-The shipped kernel includes `CONFIG_VIRTIO_CONSOLE=y` and creates
-`/dev/vport1p1`, but minimal guests may not replay the udev event that creates
-`/dev/virtio-ports/org.qemu.guest_agent.0` after the initrd hand-off. The
-vendor `qemu-guest-agent.service` waits for that named device and stays
-inactive even though the driver and direct port work.
+Templates created before the port-discovery fix may hardcode a numeric device
+such as `/dev/vport1p1`. Adding `virtio-mem` or other PCI devices can change
+that number. New systemd templates look for
+`/dev/virtio-ports/org.qemu.guest_agent.0` and fall back to matching the port
+name in `/sys/class/virtio-ports`. The service waits at most 60 seconds per
+attempt and runs one `qemu-ga` process.
 
-Older templates worked around this with a separate `microvm-agent.service`.
-If the vendor unit later started too, both processes competed for
-`/dev/vport1p1` and the custom service restarted forever.
+Upgrading the host package does not change guest disks. Rebuild an existing
+template at a free VM ID and use the new ID for future clones, or apply this
+repair to a full clone before converting it to a new template. Linked clones
+and existing VMs need their own repair. Use the serial console if the agent
+is down.
 
-Current templates keep exactly one service named `qemu-guest-agent.service`.
-A microVM-specific replacement unit waits up to 60 seconds for
-`/dev/vport1p1`, runs the packaged `qemu-ga` binary against that path, and uses
-`Restart=always` without depending on the named udev symlink.
+On the upgraded host, take `microvm-guest-agent` and
+`microvm-guest-agent.service` from `/usr/share/pve-microvm/` and copy them into
+the guest. In the guest, ensure the distro's `qemu-guest-agent` package is
+installed, then run as root from the directory containing the copied files:
 
-For an existing Debian/Ubuntu guest, remove the legacy and vendor-device
-assumptions by copying the replacement unit from a newly generated template or
-create this equivalent unit with the correct `qemu-ga` path:
-
-```ini
-[Unit]
-Description=QEMU Guest Agent for microVM
-After=local-fs.target
-
-[Service]
-Type=simple
-ExecStart=/bin/sh -c 'i=0; while test $i -lt 60; do test -c /dev/vport1p1 && exec /usr/sbin/qemu-ga --method=virtio-serial --path=/dev/vport1p1; i=$((i + 1)); sleep 1; done; exit 1'
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-```
-
-Then run:
-
-```bash
-systemctl disable --now microvm-agent.service 2>/dev/null || true
-rm -f /etc/systemd/system/microvm-agent.service
-rm -rf /etc/systemd/system/qemu-guest-agent.service.d
+```sh
+# If a legacy separate agent unit is present, disable it first:
+# systemctl disable --now microvm-agent.service
+systemctl unmask qemu-guest-agent.service
+install -D -m 755 microvm-guest-agent /usr/local/sbin/microvm-guest-agent
+install -D -m 644 microvm-guest-agent.service /etc/systemd/system/qemu-guest-agent.service
 systemctl daemon-reload
-systemctl enable --now qemu-guest-agent.service
+systemctl enable qemu-guest-agent.service
+systemctl restart qemu-guest-agent.service
 ```
 
-Enterprise Linux commonly installs the binary as `/usr/bin/qemu-ga`; verify
-with `command -v qemu-ga` before writing the unit.
+Before restarting, review `systemctl cat qemu-guest-agent.service` and back
+up and remove any old drop-ins that hardcode a device path or dependency.
+Keep unrelated local overrides. Cold-boot a disposable clone and use
+`qm agent <vmid> ping`, `qm guest exec <vmid> -- true` and `qm shutdown <vmid>`
+to verify the repair before rolling it out.
 
 ## Serial console
 

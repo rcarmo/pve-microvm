@@ -346,13 +346,16 @@ pve_microvm_ensure_resolv_conf() {
 }
 
 pve_microvm_configure_systemd_guest_agent() {
-    local rootfs=${1:-} qemu_ga=""
+    local rootfs=${1:-} assets="${BASH_SOURCE[0]%/*}/.."
     [ -n "$rootfs" ] || return 1
-    pve_microvm_prepare_rootfs_dirs "$rootfs" usr usr/sbin usr/bin || return 1
-    if [ -x "$rootfs/usr/sbin/qemu-ga" ]; then qemu_ga=/usr/sbin/qemu-ga
-    elif [ -x "$rootfs/usr/bin/qemu-ga" ]; then qemu_ga=/usr/bin/qemu-ga
-    else printf 'qemu-guest-agent is installed but qemu-ga was not found\n' >&2; return 1; fi
+    pve_microvm_prepare_rootfs_dirs "$rootfs" usr usr/sbin usr/bin usr/local usr/local/sbin || return 1
+    if [ ! -x "$rootfs/usr/sbin/qemu-ga" ] && [ ! -x "$rootfs/usr/bin/qemu-ga" ]; then
+        printf 'qemu-guest-agent is installed but qemu-ga was not found\n' >&2
+        return 1
+    fi
     pve_microvm_prepare_rootfs_dirs "$rootfs" etc etc/systemd etc/systemd/system || return 1
+    pve_microvm_assert_rootfs_file_target "$rootfs" usr/local/sbin/microvm-guest-agent || return 1
+    install -m 755 "$assets/microvm-guest-agent" "$rootfs/usr/local/sbin/microvm-guest-agent" || return 1
     if [ -e "$rootfs/etc/systemd/system/multi-user.target.wants" ] || [ -L "$rootfs/etc/systemd/system/multi-user.target.wants" ]; then
         [ ! -L "$rootfs/etc/systemd/system/multi-user.target.wants" ] || return 1
         rm -f "$rootfs/etc/systemd/system/multi-user.target.wants/microvm-agent.service" || return 1
@@ -364,20 +367,7 @@ pve_microvm_configure_systemd_guest_agent() {
     rm -f "$rootfs/etc/systemd/system/microvm-agent.service" \
         "$rootfs/etc/systemd/system/qemu-guest-agent.service" || return 1
     pve_microvm_assert_rootfs_file_target "$rootfs" etc/systemd/system/qemu-guest-agent.service || return 1
-    cat > "$rootfs/etc/systemd/system/qemu-guest-agent.service" <<EOF
-[Unit]
-Description=QEMU Guest Agent for microVM
-After=local-fs.target
-
-[Service]
-Type=simple
-ExecStart=/bin/sh -c 'i=0; while test \$i -lt 60; do test -c /dev/vport1p1 && exec $qemu_ga --method=virtio-serial --path=/dev/vport1p1; i=\$((i + 1)); sleep 1; done; exit 1'
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-EOF
+    install -m 644 "$assets/microvm-guest-agent.service" "$rootfs/etc/systemd/system/qemu-guest-agent.service"
 }
 
 pve_microvm_verify_pid_cmdline() {

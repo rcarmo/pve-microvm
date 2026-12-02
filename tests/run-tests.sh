@@ -76,10 +76,9 @@ test_template_rootfs_helpers() {
     mkdir -p "$tmp/debian/etc/systemd/system/qemu-guest-agent.service.d"
     : > "$tmp/debian/etc/systemd/system/qemu-guest-agent.service.d/stale.conf"
     configure_systemd_guest_agent "$tmp/debian"
-    grep -q 'exec /usr/sbin/qemu-ga --method=virtio-serial --path=/dev/vport1p1' \
-        "$tmp/debian/etc/systemd/system/qemu-guest-agent.service" \
-        && grep -q '^WantedBy=multi-user.target$' "$tmp/debian/etc/systemd/system/qemu-guest-agent.service" \
-        && grep -q 'test -c /dev/vport1p1' "$tmp/debian/etc/systemd/system/qemu-guest-agent.service" \
+    cmp tools/microvm-guest-agent.service "$tmp/debian/etc/systemd/system/qemu-guest-agent.service" \
+        && cmp tools/microvm-guest-agent "$tmp/debian/usr/local/sbin/microvm-guest-agent" \
+        && [ -x "$tmp/debian/usr/local/sbin/microvm-guest-agent" ] \
         && ! grep -Eq '^(BindsTo|Requires|ConditionPathExists)=' "$tmp/debian/etc/systemd/system/qemu-guest-agent.service" \
         && [ ! -e "$tmp/debian/etc/systemd/system/microvm-agent.service" ] \
         && [ ! -e "$tmp/debian/etc/systemd/system/multi-user.target.wants/microvm-agent.service" ] \
@@ -91,8 +90,7 @@ test_template_rootfs_helpers() {
     : > "$tmp/rpm/usr/bin/qemu-ga"
     chmod +x "$tmp/rpm/usr/bin/qemu-ga"
     configure_systemd_guest_agent "$tmp/rpm"
-    grep -q 'exec /usr/bin/qemu-ga --method=virtio-serial --path=/dev/vport1p1' \
-        "$tmp/rpm/etc/systemd/system/qemu-guest-agent.service" \
+    cmp tools/microvm-guest-agent "$tmp/rpm/usr/local/sbin/microvm-guest-agent" \
         || { rm -rf "$tmp"; return 1; }
 
     rm -rf "$tmp"
@@ -182,6 +180,7 @@ test_debian_guest_setup() (
 )
 
 run_test "audit safety and guest exit regressions" python3 tests/test-audit-regressions.py
+run_test "identity-based guest agent port discovery" python3 tests/test-guest-agent.py
 run_test "template storage and import validation" python3 tests/test-template-storage.py
 run_test "VM lifecycle only cleans up the current disposable guest" python3 tests/test-vm-safety.py
 run_test "Debian template passes package arguments and literal guest setup" test_debian_guest_setup
@@ -272,16 +271,16 @@ parser_fail() {
 
 run_test "GUI command shape parses" parser_ok \
     --image nginx:1.30.2 --vmid 105 --name microvm --storage local-lvm \
-    --memory 256 --disk-size 2G --profile standard --cores 1
+    --memory 256 --disk-size 2G --profile standard --cores 1 --trust-image
 
-run_test "bridge space form parses" parser_ok --bridge vmbr1
-run_test "bridge equals form parses" parser_ok --bridge=vmbr1
+run_test "bridge space form parses" parser_ok --trust-image --bridge vmbr1
+run_test "bridge equals form parses" parser_ok --trust-image --bridge=vmbr1
 
 run_test "equals form parses" parser_ok \
     --image=nginx:1.30.2 --vmid=105 --name=microvm --storage=local-lvm \
-    --memory=256 --disk-size=2G --profile=standard --cores=1 --bridge=vmbr1
+    --memory=256 --disk-size=2G --profile=standard --cores=1 --bridge=vmbr1 --trust-image
 
-run_test "profile flags parse" parser_ok --profile full --no-docker --no-ssh --no-agent
+run_test "profile flags parse" parser_ok --trust-image --profile full --no-docker --no-ssh --no-agent
 run_test "list action parses" parser_ok --list
 
 run_test "missing --image value fails cleanly" parser_fail --image
@@ -343,8 +342,8 @@ run_test "template package transactions fail closed" assert_file_not_contains to
 run_test "Enterprise Linux uses NetworkManager" assert_file_contains tools/pve-microvm-template 'systemctl enable NetworkManager\.service'
 run_test "Enterprise Linux installs full util-linux" assert_file_contains tools/pve-microvm-template 'NetworkManager systemd cloud-init util-linux'
 run_test "templates configure one packaged guest-agent service" bash -c "[ \"\$(grep -c 'configure_systemd_guest_agent \"\$ROOTFS_DIR\"' tools/pve-microvm-template)\" -eq 2 ]"
-run_test "guest-agent replacement opens the direct microVM port" assert_file_contains tools/lib/vm-safety.sh 'exec \$qemu_ga --method=virtio-serial --path=/dev/vport1p1'
-run_test "guest-agent replacement has no named-device dependency" bash -c "! grep -Eq '^BindsTo=.*org\.qemu\.guest_agent|^ConditionPathExists=.*/dev/virtio-ports' tools/pve-microvm-template tools/lib/vm-safety.sh"
+run_test "guest-agent replacement invokes the discovery launcher" assert_file_contains tools/microvm-guest-agent.service '^ExecStart=/usr/local/sbin/microvm-guest-agent$'
+run_test "guest-agent replacement has no named-device dependency" assert_file_not_contains tools/microvm-guest-agent.service '^(BindsTo|Requires|ConditionPathExists)='
 run_test "templates do not create competing guest agent" bash -c "! grep -Eq 'ExecStart=.*microvm-agent|systemctl mask qemu-guest-agent.service' tools/pve-microvm-template tools/lib/vm-safety.sh"
 run_test "special templates do not hardcode vmbr0" assert_file_not_contains tools/pve-microvm-template 'bridge=vmbr0'
 
@@ -392,7 +391,7 @@ run_test "README install snippet is version-agnostic" assert_file_not_contains R
 run_test "installation docs are version-agnostic" assert_file_not_contains docs/installation.md 'pve-microvm_0\.[0-9]+\.[0-9]+-[0-9]+_all\.deb|releases/download/v0\.[0-9]+'
 run_test "docs keep scsi0 root at vda with cloud-init on vdb" bash -c "grep -q '\`scsi0\` is emitted first' docs/architecture.md && grep -q '\`/dev/vda\`; an optional cloud-init disk at \`scsi1\` appears as \`/dev/vdb\`' docs/architecture.md"
 run_test "troubleshooting avoids unreliable vmlinuz strings check" assert_file_not_contains docs/troubleshooting.md 'strings /usr/share/pve-microvm/vmlinuz'
-run_test "docs explain direct guest-agent port" assert_file_contains docs/known-issues.md '/dev/vport1p1'
+run_test "docs explain direct guest-agent port" assert_file_contains docs/known-issues.md '/dev/virtio-ports/org.qemu.guest_agent.0'
 run_test "docs prohibit dual qemu-ga processes" assert_file_contains docs/troubleshooting.md 'exactly one `qemu-ga` process'
 run_test "README roadmap table rows have two columns" python3 - <<'PY'
 from pathlib import Path

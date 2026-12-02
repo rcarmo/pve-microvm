@@ -176,6 +176,7 @@ def test_packaging_parity() -> None:
         executable_paths = (
             "usr/bin/pve-oci-import",
             "usr/bin/pve-microvm-template",
+            "usr/share/pve-microvm/microvm-guest-agent",
             "usr/bin/pve-microvm-share",
             "usr/bin/pve-microvm-9p",
             "usr/bin/pve-microvm-ssh-agent",
@@ -187,6 +188,7 @@ def test_packaging_parity() -> None:
         )
         library_paths = (
             "usr/share/pve-microvm/MicroVM.pm",
+            "usr/share/pve-microvm/microvm-guest-agent.service",
             "usr/share/pve-microvm/lib/project-tmp.sh",
             "usr/share/pve-microvm/lib/vm-safety.sh",
             "usr/share/pve-microvm/lib/dispose-vm.pl",

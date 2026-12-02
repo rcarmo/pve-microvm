@@ -1,0 +1,35 @@
+#!/bin/sh
+# Run inside the guest. PCI enumeration can change the numeric vport name.
+set -eu
+
+if [ -x /usr/sbin/qemu-ga ]; then
+    agent=/usr/sbin/qemu-ga
+elif [ -x /usr/bin/qemu-ga ]; then
+    agent=/usr/bin/qemu-ga
+else
+    echo 'qemu-ga not found in /usr/sbin or /usr/bin' >&2
+    exit 1
+fi
+
+identity=org.qemu.guest_agent.0
+named=/dev/virtio-ports/$identity
+attempt=0
+while [ "$attempt" -lt 60 ]; do
+    if [ -c "$named" ]; then
+        exec "$agent" --method=virtio-serial --path="$named"
+    fi
+    # The initrd hand-off can leave /dev populated without the udev symlink.
+    for port in /sys/class/virtio-ports/vport*; do
+        [ -r "$port/name" ] || continue
+        IFS= read -r name < "$port/name" || continue
+        [ "$name" = "$identity" ] || continue
+        device=/dev/${port##*/}
+        [ -c "$device" ] || continue
+        exec "$agent" --method=virtio-serial --path="$device"
+    done
+    attempt=$((attempt + 1))
+    sleep 1
+done
+
+echo "timed out waiting for virtio port $identity" >&2
+exit 1

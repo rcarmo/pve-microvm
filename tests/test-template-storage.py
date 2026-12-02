@@ -14,8 +14,9 @@ if not os.environ.get('PVE_MICROVM_RUN_DIR'):
 os.chdir(ROOT)
 script = (ROOT / 'tools/pve-microvm-template').read_text()
 helpers = script[script.index('validate_template_storage() {'):script.index('# Allow the network/package policy helpers')]
-assert script.index('pve_microvm_require_free_id "$TEMPLATE_VMID"') < script.index('case "${IMAGE,,}" in')
-assert script.index('case "${IMAGE,,}" in') < script.index('log "Creating microvm template from')
+assert (script.index('pve_microvm_require_free_id "$TEMPLATE_VMID"')
+        < script.index('validate_template_storage || die', script.index('# Refuse unusable storage'))
+        < script.index('log "Creating microvm template from'))
 assert script.count('$(qm importdisk ') == 1
 assert script.count('    import_template_disk ') == 4
 assert 'import_template_disk "$QCOW2" --format qcow2' in script

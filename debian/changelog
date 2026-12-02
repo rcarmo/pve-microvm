@@ -1,3 +1,14 @@
+pve-microvm (0.4.6-1) trixie; urgency=medium
+
+  * Discover the QEMU guest-agent port by virtio identity, and ship the
+    launcher and unit for repairing existing systemd guests.
+  * Refuse to reuse a template when --image requests a fresh OCI build;
+    record the pulled manifest digest in new OCI templates.
+  * Require explicit trust before OCI package setup executes image code as
+    host root. Document the remaining isolation limit.
+
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Wed, 02 Dec 2026 20:29:00 +0000
+
 pve-microvm (0.4.5-1) trixie; urgency=high
 
   * Confine unpacked OCI rootfs paths in-root while supporting merged-/usr and

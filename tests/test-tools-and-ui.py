@@ -87,7 +87,7 @@ const menuItems = [];
 function makeClass() { return function C() {}; }
 function field(name, value) { return { name, getValue(){ return value; } }; }
 function windowConfig(config) {
-  const fields = (config.items || []).filter(x => x && x.name).map(x => field(x.name, x.value));
+  const fields = (config.items || []).filter(x => x && x.name).map(x => field(x.name, x.xtype === "checkbox" ? x.checked : x.value));
   const ons = {};
   return {
     ...config, destroyed: false, fields,
@@ -123,7 +123,7 @@ Options.prototype.initComponent = function(){
   optionCol={dataIndex:'value',renderer(v){return 'RAW:'+v;}};
   this.getStore=()=>store; this.getColumnManager=()=>({getColumns:()=>[optionCol]}); this.columns=[optionCol]; this.on=(n,cb)=>{if(n==='afterrender') cb();};
 };
-let cloneCount=0, consoleArgs=null, copied=null, apiFailure=false;
+let cloneCount=0, consoleArgs=null, copied=null, apiFailure=false, lastAlert;
 const PVE={Utils:{
   get_object_icon_class(){return '';},
   openConsoleWindow(){consoleArgs=[...arguments];},
@@ -135,7 +135,7 @@ const context={
  console, PVE, Proxmox,
  Ext:{ClassManager:{get:n=>classes[n]}, state:{Manager:{get(){return {vms:{'VM.Clone':1},nodes:{'Sys.Console':1}};}}},
       create:extCreate, createWidget:extCreate, htmlEncode:s=>s,
-      Msg:{alert(){},show(){}},
+      Msg:{alert(title){lastAlert=title;},show(){}},
       ComponentQuery:{query(){return [];}}}, Object:{},
  document:{createElement(){return {style:{},appendChild(){},insertBefore(){}};},head:{appendChild(){}},querySelector(){return null;}},
  navigator:{clipboard:{writeText(s){copied=s;}}}, gettext:s=>s, setInterval(fn){fn();return 1;},clearInterval(){}, window:{location:{href:'http://fixture/'}},
@@ -154,9 +154,13 @@ const createWin=created.find(x=>x.title && x.title.indexOf('Create µVM')>=0); a
 const createButton=createWin.buttons.find(x=>x.text==='Create');
 createWin.fields.find(x=>x.name==='vmid').getValue=()=>99; createButton.handler({setDisabled(){}}); assertions.equal(created.filter(x=>x.title&&x.title.indexOf('Create µVM')>=0).length,1);
 createWin.destroyed=false; createWin.fields.find(x=>x.name==='vmid').getValue=()=>101; createButton.handler({setDisabled(){}});
+assertions.equal(lastAlert, 'Trusted OCI image required');
+assertions.ok(!createWin.destroyed);
+createWin.fields.find(x=>x.name==='trustImage').getValue=()=>true;
+createButton.handler({setDisabled(){}});
 const handoff=created.find(x=>x.title==='⚡ Create µVM 101'); assertions.ok(handoff);
 const command=/pve-microvm-template --image/.test(handoff.items[0].value); assertions.ok(command);
-const copy=handoff.buttons.find(x=>x.text==='Copy Command'); copy.handler(); assertions.ok(copied.startsWith('pve-microvm-template'));
+const copy=handoff.buttons.find(x=>x.text==='Copy Command'); copy.handler(); assertions.ok(copied.startsWith('pve-microvm-template') && copied.endsWith(' --trust-image'));
 const shell=handoff.buttons.find(x=>x.text==='Open Node Shell'); shell.handler(); assertions.equal(consoleArgs[1],'shell'); assertions.equal(consoleArgs[3],'node1');
 console.log('UI callback fixture passed');
 '''

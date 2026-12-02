@@ -47,7 +47,7 @@ Additional flags: `--no-docker`, `--no-ssh`, `--no-agent`
 
 ```bash
 # Linux (from OCI image)
-pve-microvm-template --image debian:trixie-slim --vmid 9000
+pve-microvm-template --trust-image --image debian:trixie-slim --vmid 9000
 pve-microvm-template --image alpine:3.21 --vmid 9001 --profile minimal
 
 # Specialist OS
@@ -55,7 +55,7 @@ pve-microvm-template --image smolbsd --vmid 9002
 pve-microvm-template --image openwrt --vmid 9003
 pve-microvm-template --image opnsense --vmid 9004
 
-# Template options
+# Template options (add --trust-image for standard/full)
 pve-microvm-template --image <image> --vmid <id> \
   --name <name> --storage <store> --disk-size <size> \
   --profile <minimal|standard|full> --cores <n> --memory <mb>
