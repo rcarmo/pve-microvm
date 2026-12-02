@@ -32,9 +32,7 @@ or import ext4/raw disk images directly with `qm importdisk`.
 
 ## No live migration
 
-Live migration (`qm migrate --online`) is not supported for the microvm
-machine type. Offline migration works — HA relocate performs a
-stop→migrate→start cycle automatically (tested z83ii↔borg, ~2 seconds).
+Live migration (`qm migrate --online`) is not supported for the `microvm` machine type. Offline migration and HA relocation use a stop, migrate and start sequence on compatible shared storage.
 
 ## No ACPI power button
 

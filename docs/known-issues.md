@@ -1,17 +1,11 @@
 # Known Issues
 
-## systemd-networkd config matching (WORKAROUND in v0.1.21+)
+## Guest networking
 
-systemd-networkd on Trixie doesn't match `.network` config files for eth0
-after the initrd switch_root. `networkctl status eth0` shows
-`Network File: n/a` despite correct file permissions and matching criteria.
-
-**Root cause**: The initrd's devtmpfs doesn't generate udev events that
-networkd uses for link matching. The interface is UP with carrier but
-networkd never claims it.
-
-**Workaround**: A `microvm-dhcp.service` runs `dhclient -4 eth0` at boot
-as a reliable fallback. DHCP works instantly via dhclient.
+Current Debian and Ubuntu templates install `udev` and use `systemd-networkd`.
+The `20-microvm-dhcp.network` file matches guest uplinks named `eth*` or `en*`,
+excluding Docker `veth` and bridge interfaces. Non-Enterprise-Linux RPM guests
+use `microvm-dhcp.service` with `dhclient` as their network setup path.
 
 ## Guest-agent port discovery (FIXED in v0.3.24)
 
@@ -153,6 +147,6 @@ not `CONFIG_BPF_SYSCALL=y`, so `CGROUP_BPF` was silently disabled by
 apt-get install -y linux-image-amd64
 
 # On the host, extract and switch:
-# (see virtualdsm/archivebox examples in the docs)
+# Use a template-specific kernel path when required.
 qm set <vmid> --args "-kernel /usr/share/pve-microvm/vmlinuz-docker ..."
 ```

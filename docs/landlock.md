@@ -1,7 +1,6 @@
 # Landlock in the guest kernel
 
-Version 0.3.27 enables built-in Landlock in the shipped Linux 6.12.22 kernel.
-Applications can query its ABI and apply unprivileged filesystem restrictions.
+Version 0.3.27 enabled built-in Landlock in the shipped Linux 6.12.22 kernel. From version 0.4.0, the shipped kernel is Linux 6.12.113, as selected by `kernel/version`. Applications can query its ABI and apply unprivileged filesystem restrictions.
 Landlock must also be selected at boot; the default LSM list includes it and
 keeps other supported entries available. From 0.4.1, AppArmor is the default
 major LSM; see the selection note below. Only compiled-in LSMs activate.

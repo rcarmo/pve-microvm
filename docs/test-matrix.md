@@ -2,13 +2,11 @@
 
 Last updated: 2026-04-24
 
-Tested on a 4-node cluster. This matrix shows the smallest (z83ii) and
-largest (borg) nodes. See [Cluster Hardware](cluster-hardware.md) for
-all node specs.
+Results were collected on isolated Proxmox VE test hosts using the boundary Atom x5-Z8350 2 GB and Core i7-12700 reference profiles. See [Tested Hardware Profiles](cluster-hardware.md).
 
 ## Linux distributions
 
-| Image | Size | Pkg mgr | Template | Boot (z83ii) | Boot (borg) |
+| Image | Size | Pkg mgr | Template | Boundary profile | Reference profile |
 |---|---|---|---|---|---|
 | `alpine:3.21` | 3 MB | apk | ✅ | ✅ | ✅ |
 | `redhat/ubi9-micro` | 6 MB | microdnf | ✅ | ✅ | ✅ |
@@ -25,7 +23,7 @@ all node specs.
 
 ## Non-Linux / specialist OS
 
-| Image | Type | Size | Template | Boot (z83ii) | Boot (borg) |
+| Image | Type | Size | Template | Boundary profile | Reference profile |
 |---|---|---|---|---|---|
 | `9front` | Plan 9 | 239 MB | ✅ | ✅ | — |
 | `osv` | Unikernel | 2.5 MB | ✅ | ✅ | — |
@@ -37,7 +35,7 @@ all node specs.
 
 ## Features
 
-| Feature | z83ii | borg |
+| Feature | Boundary profile | Reference profile |
 |---|---|---|
 | `qm create/start/stop/destroy` | ✅ | ✅ |
 | Serial console (`qm terminal`) | ✅ | ✅ |
@@ -55,19 +53,14 @@ all node specs.
 | 9p filesystem sharing | ✅ (QEMU args) | — |
 | SSH agent forwarding | ✅ | — |
 | Template profiles | ✅ | ✅ |
-| Offline migration | ✅ z83ii→borg | ✅ borg→z83ii |
+| Offline migration | ✅ Boundary profile→Reference profile | ✅ Reference profile→Boundary profile |
 | HA (ha-manager) | ✅ | ✅ |
 | HA relocate | ✅ | ✅ |
 | GUI (panel hiding, clone, icon) | ✅ | ✅ |
 
-## Test hardware (boundary nodes)
+## Hardware and storage scope
 
-| Node | CPU | Cores | RAM | Storage | PVE | QEMU |
-|---|---|---|---|---|---|---|
-| z83ii | Atom x5-Z8350 @ 1.44 GHz | 4 | 2 GB | LVM-thin 456 GB | 9.1.9 (qemu-server 9.1.8) | 10.1.2 |
-| borg | i7-12700 @ 4.9 GHz | 20 | 128 GB | LVM-thin 2.6 TB | 9.1.7 (qemu-server 9.1.6) | 10.1.2 |
-
-Full cluster: 4 nodes (z83ii, u59, tnas, borg) — see [Cluster Hardware](cluster-hardware.md).
+The boundary and reference columns use the profiles in [Tested Hardware Profiles](cluster-hardware.md). Selected operations have been tested with LVM-thin, ZFS, local directory, SMB/CIFS and Ceph/RBD storage. A tick applies only to the operation and versions recorded in the corresponding validation note.
 
 ## Legend
 

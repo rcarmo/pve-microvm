@@ -17,9 +17,11 @@
 | `photon:5.0` | 15 MB | tdnf | full |
 | `mcr.microsoft.com/azurelinux/base/core:3.0` | 30 MB | tdnf | full |
 
-Any OCI image with apt, apk, dnf, microdnf, tdnf, or yum is supported.
+OCI images using apt, apk, dnf, microdnf, tdnf or yum can use the template flow, subject to image-specific testing.
 
 ## Specialist OS
+
+Boot times are representative outcomes from the dated test matrix, not host-independent guarantees.
 
 | System | Type | Command | Boot time | Notes |
 |---|---|---|---|---|

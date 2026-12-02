@@ -1,42 +1,29 @@
-# High Availability & Migration
+# High Availability and Migration
 
 ## Offline migration
 
-Microvms support offline migration between nodes on shared storage:
+A microVM can migrate offline between Proxmox VE nodes that expose the VM's storage:
 
 ```bash
-# VM must be stopped
+qm shutdown <vmid>
 qm migrate <vmid> <target-node>
+qm start <vmid>
 ```
 
-Tested: z83ii ↔ borg, ~2 seconds on shared CIFS.
+QEMU's `microvm` machine type does not support online migration.
 
-## HA support
+## HA relocation
 
 ```bash
-# VM disks must be on shared storage (CIFS, NFS, etc.)
-ha-manager add vm:<vmid> --group Intel --state started
-
-# Relocate (stop → migrate → start)
+ha-manager add vm:<vmid> --group <ha-group> --state started
 ha-manager relocate vm:<vmid> <target-node>
-
-# Remove from HA
 ha-manager remove vm:<vmid>
 ```
 
-## Limitations
+HA relocation performs a stop, migrate and start sequence. Downtime depends on storage, guest shutdown and host scheduling.
 
-- **No live migration** — QEMU microvm doesn't implement it
-- **HA relocate** performs stop → migrate → start (2–10 s downtime)
-- **Shared storage required** — all nodes must see the VM disk
+## Requirements
 
-## Tested flow
-
-| Step | Result |
-|---|---|
-| Create on z83ii (shared CIFS) | ✅ |
-| Offline migrate z83ii → borg | ✅ (2 seconds) |
-| Start on borg | ✅ |
-| HA add + started | ✅ |
-| HA relocate borg → z83ii | ✅ |
-| VM running after relocate | ✅ |
+- Every node in the migration path must see the VM disk through compatible shared storage.
+- Test the target node's PVE version, QEMU command generation and kernel package before rollout.
+- Stage migration on representative PVE hosts. The tested storage types are LVM-thin, ZFS, local directory, SMB/CIFS and Ceph/RBD at their documented operation scopes.

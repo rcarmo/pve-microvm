@@ -214,7 +214,7 @@ curl -I http://$IP:<port>/
 
 ## Auto-start and boot-order hazards
 
-`onboot: 1` VMs expose ordering bugs. If PVE starts VMs before `pve-microvm` patches are active, `machine: microvm` may be rejected or stripped during config parsing/migration, and the VM can start as a standard PC. The disk will then appear as `/dev/sda` instead of `/dev/vda`, which looks like a lost root filesystem.
+`onboot: 1` VMs expose ordering bugs. If PVE starts VMs before `pve-microvm` patches are active, `machine: microvm` may be rejected or stripped during config parsing/migration, and the VM can start as a standard PC. An `scsi-hd` disk then appears as `/dev/sda` instead of `/dev/vda`. The initrd keeps an explicit `root=/dev/vda`, fails closed, and drops to its initramfs shell with `root mount failed (tried /dev/vda)` instead of mounting `/dev/sda`. Guest disk data stays intact.
 
 Required safeguards:
 
@@ -332,7 +332,11 @@ Inside a Linux guest, `dmesg` should show free page reporting if the kernel supp
 dmesg | grep -i 'free page\|balloon'
 ```
 
-`virtio-mem` is currently QMP/CLI-only; there is no PVE web UI control yet. Grow/shrink live by setting `requested-size` on the `vmem0` object. Avoid combining active ballooning and virtio-mem for the same VM unless specifically testing QEMU behaviour; the two mechanisms can fight over the same memory.
+Configure `virtio-mem` with `qm set <vmid> --virtio-mem <MiB>`; the PVE web UI
+has no control for it yet. Grow or shrink live by setting `requested-size` on the
+`vmem0` object. Avoid combining active ballooning and virtio-mem for the same VM
+unless specifically testing QEMU behaviour; the two mechanisms can fight over
+the same memory.
 
 ## Web UI changes
 
@@ -371,11 +375,12 @@ grep '^machine:' /etc/pve/qemu-server/<vmid>.conf
 ```bash
 qm set <vmid> --machine microvm
 pve-microvm-patch apply
-systemctl restart pvedaemon
+systemctl reload pvedaemon
 qm stop <vmid>; qm start <vmid>
 ```
 
-The data is usually intact; the guest simply saw the root disk as a different device path.
+The guest disk data stays intact. The initrd did not fall back from the explicit
+`/dev/vda` root to `/dev/sda`.
 
 ## Documentation expectations
 

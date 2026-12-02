@@ -41,6 +41,9 @@ Template builds require a free cluster VM ID. `--refresh` is accepted for
 compatibility and no longer replaces an existing template. Build and verify the
 replacement at a new ID, then retire the old template separately in Proxmox.
 
+The `standard` and `full` OCI template profiles install packages inside a
+host-root chroot. Use only trusted OCI base images with these profiles.
+
 ## Template options
 
 | Flag | Default | Purpose |

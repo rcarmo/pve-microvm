@@ -14,11 +14,11 @@ trap 'rm -rf "$fixture"' EXIT
 if PVE_MICROVM_RUN_DIR=/tmp bash "$ROOT/tools/pve-microvm-env.sh" --exec tests true; then
     echo 'unowned run unexpectedly accepted' >&2; exit 1
 fi
-if PROJECT_TMP_ROOT=/tmp PVE_MICROVM_TMP_ROOT=/tmp PVE_MICROVM_RUN_DIR= bash "$ROOT/tools/pve-microvm-env.sh" --exec tests true; then
+if PROJECT_TMP_ROOT=/tmp PVE_MICROVM_TMP_ROOT=/tmp PVE_MICROVM_RUN_DIR='' bash "$ROOT/tools/pve-microvm-env.sh" --exec tests true; then
     echo 'unowned root unexpectedly accepted' >&2; exit 1
 fi
 # A documented hosted-runner/remote mapping keeps identical child layout.
-env -u PROJECT_TMP_BASE -u PVE_MICROVM_TMP_ROOT PROJECT_TMP_ROOT="$fixture/runner/pve-microvm" PVE_MICROVM_KERNEL_DIR= PVE_MICROVM_RUN_DIR= \
+env -u PROJECT_TMP_BASE -u PVE_MICROVM_TMP_ROOT PROJECT_TMP_ROOT="$fixture/runner/pve-microvm" PVE_MICROVM_KERNEL_DIR='' PVE_MICROVM_RUN_DIR='' \
     bash "$ROOT/tools/pve-microvm-env.sh" --exec tests bash -c '
         [[ "$TMPDIR" = "$PVE_MICROVM_TMP_ROOT/runs/tests/"* ]]
         [[ "$XDG_CACHE_HOME" = "$PVE_MICROVM_TMP_ROOT/cache/xdg" ]]

@@ -2,10 +2,11 @@
 
 ## Network model (v0.3.8+)
 
-Microvms use **systemd-networkd** directly — no cloud-init required.
+The Debian and Ubuntu `standard` and `full` templates configure systemd-networkd. They do not require a cloud-init drive for the generated network unit.
 
-- **DHCP by default**: `20-microvm-dhcp.network` matches all ethernet
-  interfaces by `Type=ether` — no MAC dependency, survives cloning.
+- **DHCP by default**: `20-microvm-dhcp.network` matches guest uplinks with
+  `Name=eth* en*`, excluding Docker `veth` and bridge interfaces. The match has
+  no MAC dependency and survives cloning. Other template families retain their own network setup.
 - **Static IP**: write `/etc/microvm-static-net`:
   ```bash
   echo "ADDRESS=10.0.0.5/24 GATEWAY=10.0.0.1 DNS=1.1.1.1" > /etc/microvm-static-net
@@ -66,18 +67,31 @@ pve-microvm-9p 900 --clear
 
 ## SSH agent forwarding (vsock)
 
-Forward host SSH keys into the guest without exposing them:
+Forward access to the host SSH agent over vsock:
 
 ```bash
 # Host:
-pve-microvm-ssh-agent 900
+pve-microvm-ssh-agent <vmid> [--port 2222]
 
 # Guest:
-export SSH_AUTH_SOCK=/tmp/ssh-agent.sock
-socat UNIX-LISTEN:$SSH_AUTH_SOCK,fork VSOCK-CONNECT:2:2222 &
+umask 077
+mkdir -p /run/ssh-agent
+export SSH_AUTH_SOCK=/run/ssh-agent/sock
+socat UNIX-LISTEN:"$SSH_AUTH_SOCK",fork VSOCK-CONNECT:2:2222 &
 ssh-add -l              # lists host keys
 git clone git@github.com:org/repo.git
 ```
+
+Stop forwarding explicitly on the host:
+
+```bash
+pve-microvm-ssh-agent <vmid> --stop
+```
+
+The guest-side port must match the host `--port`. The forwarder accepts vsock
+connections only from the selected VM's CID (`VMID + 1000`). Private key bytes
+stay on the host. Processes inside the target guest can request SSH signatures
+from the host agent until forwarding stops or the VM exits.
 
 ## vsock communication
 

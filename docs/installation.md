@@ -21,6 +21,8 @@ make deb
 sudo dpkg -i <output-directory>/pve-microvm_*_all.deb
 ```
 
+`make deb` builds a development host package without a bundled kernel by default. To bundle the kernel, run `make kernel` first, then build with `REQUIRE_KERNEL=1 make deb`. That mode requires non-empty `vmlinuz-microvm`, `initrd-microvm` and `kernel-config` artifacts and verifies that the package contains `vmlinuz`, `initrd` and `kernel/build.config`. Release CI uses this enforced mode.
+
 ## Manual (development)
 
 ```bash
@@ -44,8 +46,13 @@ qm destroy 999
 apt remove pve-microvm
 ```
 
-The `prerm` hook automatically reverts all patches and restores the original
-`qemu-server` files from backup. No VMs or data are affected.
+The `prerm` hook attempts to revert verified patches. It fails closed when current upstream files or backups do not match the SHA-256 manifests recorded at patch time. This prevents old backups from replacing newer Proxmox files. Recover the upstream package state with:
+
+```bash
+apt-get install --reinstall qemu-server pve-manager
+```
+
+VM configurations and disks are not altered by patch rollback.
 
 ## Requirements
 
@@ -59,12 +66,9 @@ The `prerm` hook automatically reverts all patches and restores the original
 | **`pve-ha-manager`** | 5.x | 5.1.3, 5.2.0 | HA relocate tested |
 | **Host kernel** | 6.14+ | 6.17.13-2-pve, 6.17.13-3-pve | PVE 9 default |
 
-### Tested nodes
+### Tested profiles
 
-| Node | CPU | RAM | Notes |
-|---|---|---|---|
-| **z83ii** | Intel Atom x5-Z8350 @ 1.44 GHz | 2 GB | Low-end stability testing |
-| **borg** | Intel Core i7-12700 @ 4.9 GHz, 20 cores | 128 GB | Performance reference |
+The [hardware profile page](cluster-hardware.md) describes the low-power Atom x5-Z8350 2 GB boundary profile and the Core i7-12700 reference profile. Tested storage types are LVM-thin, ZFS, local directory, SMB/CIFS and Ceph/RBD; operation-specific results appear in dated validation notes.
 
 ### Dependencies
 

@@ -1,7 +1,7 @@
 Source: pve-microvm
 Section: admin
 Priority: optional
-Maintainer: Rui Carmo <rui.carmo@gmail.com>
+Maintainer: Rui Carmo <392683+rcarmo@users.noreply.github.com>
 Build-Depends: debhelper-compat (= 13)
 Standards-Version: 4.6.2
 Homepage: https://github.com/rcarmo/pve-microvm
@@ -9,12 +9,13 @@ Homepage: https://github.com/rcarmo/pve-microvm
 Package: pve-microvm
 Architecture: all
 Depends: ${misc:Depends},
+         python3,
          pve-qemu-kvm (>= 10.0),
          qemu-server (>= 9.0),
          skopeo,
          umoci,
          qemu-utils
-Recommends: pve-manager (>= 9.0)
+Recommends: pve-manager (>= 9.0), virtiofsd
 Description: QEMU microvm machine type support for Proxmox VE
  Adds the QEMU microvm machine type as a managed guest type in Proxmox VE 9.x.
  Provides patches to qemu-server for microvm-aware command generation,
@@ -23,5 +24,6 @@ Description: QEMU microvm machine type support for Proxmox VE
  .
  Tested against Proxmox VE 9.0 (Debian Trixie, QEMU 10.2, qemu-server 9.1.x).
  .
- microvm guests boot in under 200ms, use virtio-mmio devices instead of
- PCI, and provide full KVM hardware isolation with minimal attack surface.
+ Linux guests boot by direct kernel boot with PCIe virtio devices; NetBSD
+ guests use virtio-mmio. Tested on Proxmox VE 9.x, the guests provide full
+ KVM hardware isolation with a minimal device set.

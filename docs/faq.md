@@ -4,16 +4,11 @@
 
 ### What is pve-microvm?
 
-A Debian package that adds QEMU's `microvm` machine type as a managed
-guest type in Proxmox VE. It lets you create lightweight,
-hardware-isolated VMs that boot in under a second, managed through the
-same `qm` CLI and web UI you already use for regular VMs and containers.
+A Debian package that adds QEMU's `microvm` machine type as a managed guest type in Proxmox VE. It creates hardware-isolated VMs managed through the `qm` CLI and web UI. Boot time depends on the image, guest configuration and host profile; the [test matrix](test-matrix.md) records scoped results.
 
 ### What Linux distributions are supported?
 
-All 12 tested distros create templates and boot on both z83ii (Atom,
-2 GB) and borg (i7-12700, 128 GB). The `pve-microvm-template` tool
-auto-detects the package manager and installs base services.
+The 12 listed distributions have created templates and booted across the boundary Atom x5-Z8350 2 GB profile and Core i7-12700 reference profile. `pve-microvm-template` detects supported package managers and installs the profile's base services.
 
 | Image | Size | Pkg mgr |
 |---|---|---|
@@ -30,10 +25,7 @@ auto-detects the package manager and installs base services.
 | `amazonlinux:2023` | 52 MB | dnf |
 | `fedora:41` | 57 MB | dnf |
 
-Any OCI image with a supported package manager (apt, apk, dnf, microdnf,
-tdnf, yum) should work. You can also pass `--profile minimal` to skip
-package installation entirely and use the image as-is with our
-`microvm-init`.
+OCI images with a supported package manager (apt, apk, dnf, microdnf, tdnf or yum) can use the standard template flow. Image-specific compatibility still needs testing. `--profile minimal` skips package installation and uses the image with `microvm-init`.
 
 ### What about non-Linux guests?
 
@@ -44,7 +36,7 @@ package installation entirely and use the image as-is with our
 | `gokrazy` | Go appliance | Prints `gok` CLI build instructions |
 | `openwrt` | Router OS | x86-64, 13 MB, q35 boot, serial console |
 | `opnsense` | Firewall (FreeBSD) | 500 MB, q35 boot, >= 1 GB RAM |
-| `smolbsd` | NetBSD microvm | 20 MB, 31 ms boot, virtio-mmio |
+| `smolbsd` | NetBSD microvm | 20 MB, measured on the reference profile, virtio-mmio |
 | Firecracker rootfs | ext4 | Direct import via `qm importdisk` |
 
 See [Firecracker Compatibility](firecracker.md) for details on importing
@@ -53,17 +45,13 @@ Firecracker rootfs images.
 ### Can I use this in production?
 
 Not yet. This is experimental. It patches `qemu-server` internals and
-has been tested on a 4-node cluster (Atom to i7-12700). The patches are
-fully reversible and the architecture is sound, but it needs broader
-testing before production use. Back up your Proxmox configuration before
+has been tested on isolated boundary and reference hosts. The patches are
+guarded by fail-closed SHA-256 patch manifests, but it needs broader testing before production use. Back up your Proxmox configuration before
 installing.
 
 ### What's the boot time?
 
-We test on the slowest node in the cluster — an Intel Atom x5-Z8350 —
-to make sure performance is acceptable everywhere.
-
-**z83ii** (Intel Atom x5-Z8350 @ 1.44 GHz, 2 GB RAM):
+Boot measurements use a low-power Intel Atom x5-Z8350 profile with 2 GB RAM as the boundary case:
 
 | Stage | Alpine (busybox) | Debian trixie-slim |
 |---|---|---|
@@ -72,7 +60,7 @@ to make sure performance is acceptable everywhere.
 | + DHCP networking ready | ~4 s | ~15 s |
 | + DHCP + guest agent responding | ~8 s | ~30 s |
 
-On faster hardware (borg, i7-12700), boot times are roughly 3–5× faster.
+The Core i7-12700 reference profile completed the same starts faster, but the exact result depends on host load and guest configuration.
 Use `pve-microvm-bench` to measure on your own hardware.
 
 ## Comparison with other approaches
@@ -132,18 +120,17 @@ containerd, no extra runtime stack.
 
 ### Does this modify Proxmox itself?
 
-Yes — it patches two Perl files in `qemu-server` to allow the `microvm`
+Yes — it patches four Perl files in `qemu-server` (`Machine.pm`,
+`QemuServer.pm`, `BlockJob.pm` and `Blockdev.pm`) to allow the `microvm`
 machine type and delegate command generation to a new module. It also
 injects a JavaScript file and CSS into the PVE web UI for the ⚡ icon,
 Create µVM dialog, and panel hiding.
 
-All changes are fully reversible. Uninstalling the package restores the
-original files from backup.
+The patcher reverts only files whose current contents and backups match recorded SHA-256 manifests. It refuses an ambiguous or stale rollback so newer Proxmox files are not overwritten. If revert refuses, reinstall the upstream packages with `apt-get install --reinstall qemu-server pve-manager`.
 
 ### Can I undo the installation?
 
-Yes. `apt remove pve-microvm` reverts all patches and restores the
-original `qemu-server` files. No VMs, configs, or data are affected.
+`apt remove pve-microvm` invokes patch rollback. It succeeds only when the live files and backups match the recorded SHA-256 manifests. If rollback refuses, run `apt-get install --reinstall qemu-server pve-manager`; VM configurations and disks are not changed by patch rollback.
 
 ### What happens when Proxmox upgrades qemu-server?
 
@@ -156,25 +143,21 @@ reapply cleanly and all 12 distros continue to work.
 You can also manually re-apply with:
 
 ```bash
-/usr/share/pve-microvm/pve-microvm-patch revert
+/usr/share/pve-microvm/pve-microvm-patch status
 /usr/share/pve-microvm/pve-microvm-patch apply
 ```
 
+Use `revert` only when removing or deliberately rolling back the patch set; it refuses changed or unverified files.
+
 ### Which storage backends work?
 
-All of them: LVM, LVM-thin, ZFS, dir (local), NFS, CIFS, Ceph/RBD. The
-tools parse `qm importdisk` output to get the correct volume ID
-regardless of storage type.
+Tests cover selected operations on LVM-thin, ZFS, local directory, SMB/CIFS and Ceph/RBD storage. The tools verify PVE volume metadata and compare guest configuration before and after import. This does not mean every storage plugin or operation has been live-tested.
 
 ## Technical details
 
 ### Why does the kernel need an initrd?
 
-The shipped kernel (6.12.22, built from `x86_64_defconfig`) has virtio
-drivers compiled as modules. On QEMU 10.x's microvm with PCIe, the
-modules need to be loaded before the root device appears. The initrd
-(1.1 MB) loads the virtio modules, mounts the root filesystem, and
-hands off to the real init.
+`pve-microvm-6.12.config` builds the core virtio PCI block, network, console, balloon and related transport drivers with `=y`. The kernel therefore discovers PCIe virtio devices directly. The initrd mounts the selected root filesystem, honours `root=`, `rootwait` and `init=`, and hands control to the verified init in that root filesystem.
 
 ### Why PCIe instead of virtio-mmio?
 
@@ -252,8 +235,7 @@ pve-microvm-9p <vmid> /path/to/host/directory mytag
 # Inside guest: mount -t 9p mytag /mnt/mytag -o trans=virtio,version=9p2000.L
 ```
 
-> **Note**: 9p requires the next kernel build (CONFIG_9P_FS=y is in the
-> overlay but not yet in the shipped kernel).
+The shipped kernel includes 9p filesystem support (`CONFIG_9P_FS=y`).
 
 ### How do I forward my SSH agent into the guest?
 
@@ -262,12 +244,15 @@ Use `pve-microvm-ssh-agent`:
 ```bash
 pve-microvm-ssh-agent <vmid>
 # Inside guest:
-socat UNIX-LISTEN:/tmp/agent.sock,fork VSOCK-CONNECT:2:2222 &
-SSH_AUTH_SOCK=/tmp/agent.sock git clone git@github.com:...
+umask 077
+mkdir -p /run/ssh-agent
+export SSH_AUTH_SOCK=/run/ssh-agent/sock
+socat UNIX-LISTEN:"$SSH_AUTH_SOCK",fork VSOCK-CONNECT:2:2222 &
+ssh-add -l
+git clone git@github.com:...
 ```
 
-Private keys never enter the guest — only the SSH agent protocol is
-forwarded over vsock.
+Private key bytes stay with the host agent. The selected guest receives signing access while the target microVM is running and forwarding remains active. Any process in that guest that can use the socket can request signatures until forwarding is stopped or the guest stops.
 
 ### Can I boot non-Linux guests?
 
@@ -292,8 +277,7 @@ guest support.
 
 ### Can I migrate microvms between nodes?
 
-Yes — **offline migration** works and has been tested between z83ii and
-borg. Migration takes about 2 seconds on shared CIFS storage.
+Offline migration has been tested between staged Proxmox VE test hosts on a compatible shared-storage backend.
 
 **Live migration** (`qm migrate --online`) is not supported — the QEMU
 microvm machine type does not implement it.
@@ -304,8 +288,8 @@ Yes. Tested with `ha-manager`:
 
 ```bash
 # VM must be on shared storage (CIFS, NFS, etc.)
-ha-manager add vm:9010 --group Intel --state started
-ha-manager relocate vm:9010 borg
+ha-manager add vm:9010 --group <ha-group> --state started
+ha-manager relocate vm:9010 <target-node>
 ```
 
 HA relocate performs a stop → migrate → start cycle automatically.

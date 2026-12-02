@@ -10,7 +10,7 @@
 | `virtio-mem` | Hot-pluggable memory pool (MiB); subtracted from `memory` as dynamically-addable via virtio-mem |
 | `cores` | vCPUs per socket |
 | `sockets` | CPU sockets |
-| `cpu` | CPU model (default: `host`) |
+| `cpu` | QEMU/PVE CPU model. Both `host`/model shorthand and `cputype=<model>` are accepted. Supported modifiers are `flags=+feature;-feature`, `hidden=0|1`, `hv-vendor-id=<id>`, `phys-bits=<bits>` and `guest-phys-bits=<bits>`. PVE aliases `x86-64-v2`, `x86-64-v2-AES`, `x86-64-v3` and `x86-64-v4` expand to PVE's `qemu64` model and flag sets. `custom-<name>` requires PVE's CPUConfig resolver. Invalid models and flags are rejected. |
 | `name` | Guest name |
 | `args` | **Required** — must include `-kernel` and `-initrd` |
 | `kvm` | Hardware virtualization (default: on) |
@@ -36,8 +36,8 @@
 | `efidisk0` | No UEFI |
 | `tablet` | No USB bus |
 | `audio0` | No audio hardware |
-| `usb0`–`usb9` | No USB bus |
-| `hostpci0`–`hostpci3` | No PCI passthrough (PCIe is used internally) |
+| `usb0`–`usb14` | No USB bus |
+| `hostpci0`–`hostpci15` | No PCI passthrough (PCIe is used internally) |
 | `tpmstate0` | No TPM |
 | `rng0` | Use virtio-rng instead |
 | `parallel0`–`parallel2` | No ISA parallel port |
@@ -80,9 +80,13 @@ When `machine: microvm` is detected, `MicroVM.pm` automatically:
 - Uses PCIe with `pcie=on` and non-transitional virtio devices
 - Adds `virtio-balloon-pci-non-transitional` with `free-page-reporting=on` (guest returns freed pages to host automatically) and `deflate-on-oom=on` (reclaim balloon pages under OOM pressure)
 - Supports active auto-ballooning via PVE `balloon` config — set `balloon: 512` with `memory: 2048` to allow the host to reclaim between 512 MB and 2048 MB
-- Adds `virtio-mem-pci` for fine-grained live memory hot-add/remove when `virtio-mem` is set (e.g., `qm set 100 -virtio-mem 1024` with `memory: 2048` gives 1 GB base + 1 GB hotplug pool). Grow/shrink live via QMP: `qom-set /objects/vmem0 requested-size <bytes>`. No PVE web UI affordance yet.
+- Adds `virtio-mem-pci` for fine-grained live memory hot-add/remove when `virtio-mem` is set. The patch registers `virtio-mem` in `QemuServer.pm`, so configure it through PVE:
+  ```bash
+  qm set <vmid> --virtio-mem 1024
+  ```
+  The value is MiB, must be a multiple of 2 MiB, and must leave at least 256 MiB of base RAM. Grow or shrink live through QMP with `qom-set /objects/vmem0 requested-size <bytes>`.
 
-**Caveat:** combining active ballooning (`balloon` target) and `virtio-mem` simultaneously can produce unpredictable behaviour in QEMU -- the balloon may fight the virtio-mem controller for the same pages. Use one or the other, not both.
+Combining virtio-mem with virtiofs uses Linux `memfd` shared memory for the hotplug backend. That combination is available only for Linux PCIe guests and is unsupported for NetBSD MMIO guests. Combining active ballooning and virtio-mem can make both mechanisms compete for the same pages, so use one memory-control mechanism at a time.
 - Adds `vhost-vsock-pci-non-transitional` with CID = VMID + 1000 (if `/dev/vhost-vsock` exists)
 - Adds virtiofs device (if `pve-microvm-share` started a virtiofsd for this VM)
 - Adds 9p share devices (if `pve-microvm-9p` configured shares for this VM)

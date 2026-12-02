@@ -32,6 +32,26 @@ qm set <vmid> --args '-kernel /usr/share/pve-microvm/vmlinuz -append "console=tt
 3. Verify ext4 is compiled into the kernel (not as a module)
 4. Debug: add `rdinit=/bin/sh` to kernel append to get a pre-init shell
 
+## VM boots as standard PC and the initrd cannot find the root disk
+
+A microVM kernel expects `root=/dev/vda`. If the VM starts with the standard PC
+machine type, PVE presents an `scsi-hd` disk as `/dev/sda`. The initrd keeps the
+explicit `/dev/vda` request, fails closed with
+`root mount failed (tried /dev/vda)`, and drops to its initramfs shell. It does
+not mount `/dev/sda` as a fallback.
+
+Restore the VM and restart it:
+
+```bash
+qm set <vmid> --machine microvm
+pve-microvm-patch apply
+systemctl reload pvedaemon
+qm stop <vmid>
+qm start <vmid>
+```
+
+The guest disk data stays intact.
+
 ## Network not working
 
 1. Check bridge exists: `brctl show`

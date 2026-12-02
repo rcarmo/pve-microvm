@@ -14,10 +14,8 @@ pve-microvm/
 │   ├── rules
 │   ├── pve-microvm.postinst          # Apply patches + dpkg trigger
 │   ├── pve-microvm.prerm             # Revert patches
-│   ├── pve-microvm.triggers          # Watch qemu-server files
-│   └── patches/
+│   └── pve-microvm.triggers          # Watch qemu-server files
 ├── docs/                             # Documentation
-│   ├── pve-microvm-demo.gif
 │   ├── installation.md
 │   ├── usage.md
 │   ├── architecture.md
@@ -44,29 +42,38 @@ pve-microvm/
 │   ├── pve-microvm-9p               # 9p share manager (no daemon)
 │   ├── pve-microvm-ssh-agent         # SSH agent forwarder
 │   ├── pve-microvm-run               # Ephemeral VM runner
-│   └── pve-microvm-bench             # Boot time benchmarking
+│   ├── pve-microvm-bench             # Boot time benchmarking
+│   ├── pve-microvm-env.sh            # Project environment wrapper
+│   ├── pve-microvm-early.service     # Early patch activation
+│   └── lib/                          # Shared shell and safety helpers
+├── scripts/                          # Development and profiling scripts
+├── tests/                            # Local regression tests
 ├── ui/                               # Web UI extensions
 │   ├── pve-microvm.css               # Icon + tag styles
 │   └── pve-microvm.js                # Wizard, hardware view, clone menu
 └── .github/workflows/
-    ├── ci.yml                        # Build on push/PR
-    └── build.yml                     # Release on tag
+    ├── ci.yml                         # Test and package on push/PR
+    ├── build.yml                      # Build kernel/package and release on tag
+    └── prune-actions-artifacts.yml    # Remove expired workflow artifacts
 ```
 
 ## Building
 
 ```bash
-# Build .deb (without kernel)
+# Build a development host package without a bundled kernel
 make deb
 
-# Build kernel + initrd
+# Build kernel, initrd and effective config
 make kernel
+
+# Require the three non-empty kernel artifacts in the package
+REQUIRE_KERNEL=1 make deb
 
 # Full release (done by CI on tag push)
 git tag -a v0.X.Y -m "..." && git push origin v0.X.Y
 ```
 
-The kernel build starts with x86_64 `defconfig`. It merges
+A default `make deb` intentionally builds the host package without bundled kernel files. A bootable release build runs `make kernel`, then `REQUIRE_KERNEL=1 make deb`; release CI uses this fail-closed mode. The kernel build starts with x86_64 `defconfig`. It merges
 `kernel/pve-microvm-6.12.config` and `kernel/pve-microvm-overlay.config`, then runs
 `olddefconfig` to resolve dependencies. The retained `base-x86_64-6.1.config` is
 a reference. `kernel/version` selects the default kernel, currently 6.12.113.
@@ -81,6 +88,14 @@ Landlock, EROFS, IPv4/IPv6 TUN policy routing and mark handling. See the
 `make test-profile` collects CPU/allocation data, analyses it and deletes raw
 profiles. It keeps concise results in `docs/profiling/`.
 
+## Patch rollback
+
+`pve-microvm-patch revert` checks current upstream files and stored backups against the SHA-256 manifests recorded during apply. It refuses rollback if either side changed or no trusted manifest exists. Do not overwrite newer Proxmox files to force a revert; recover the upstream state with:
+
+```bash
+apt-get install --reinstall qemu-server pve-manager
+```
+
 ## Testing locally
 
 ```bash
@@ -93,7 +108,7 @@ ssh root@pve qm destroy 999
 ## Key source references
 
 - `tools/MicroVM.pm` — QEMU command generation, device selection, config validation
-- `tools/pve-microvm-patch` — Python-based patching of Machine.pm and QemuServer.pm
+- `tools/pve-microvm-patch` — Python-based patching of `Machine.pm`, `QemuServer.pm`, `BlockJob.pm` and `Blockdev.pm`
 - `ui/pve-microvm.js` — ExtJS monkey-patches for PVE web UI
 - `kernel/build-kernel.sh` — defconfig + overlay + module + initrd build
 - `kernel/pve-microvm-6.12.config` — kernel config overlay

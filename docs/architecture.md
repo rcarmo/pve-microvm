@@ -35,12 +35,12 @@ PVE::QemuServer::MicroVM (MicroVM.pm) [NEW]
 ## Boot flow
 
 1. QEMU loads kernel + initrd directly (no BIOS/UEFI)
-2. Initrd `/init` loads virtio modules (blk, net, console, balloon)
-3. Initrd mounts devtmpfs in new root, mounts `/dev/vda`
-4. `switch_root` to real rootfs, systemd takes over
-5. systemd-networkd brings up eth0 (DHCP via cloud-init)
-6. Guest agent starts on `/dev/vport1p1`
-7. Serial console via custom `microvm-console.service`
+2. The kernel starts with the core virtio PCI block, network, console and balloon drivers built in (`=y`)
+3. The initrd honours `root=`, `rootwait` and `init=`, then mounts the selected root filesystem
+4. The initrd verifies the requested init and uses `switch_root` to hand off to it
+5. Debian/Ubuntu `standard` and `full` templates configure `eth0` with systemd-networkd and may receive cloud-init data
+6. The guest agent starts on `/dev/vport1p1`
+7. The serial console is available through the VM's serial socket
 
 ## Device transport
 
@@ -64,14 +64,14 @@ waits for the port rather than binding to a udev-generated device unit.
 
 ## Storage support
 
-All PVE storage backends work:
+The command builder supports PVE volume metadata used by the tested storage types below. Live testing has covered selected operations on these backends; this is not a claim that every PVE plugin operation has been exercised:
 
-| Storage | Path QEMU sees | Format |
+| Storage type | Path QEMU sees | Typical format |
 |---|---|---|
 | LVM / LVM-thin | `/dev/<vg>/vm-<vmid>-disk-0` | raw |
 | ZFS | `/dev/zvol/<pool>/vm-<vmid>-disk-0` | raw |
 | Ceph/RBD | `rbd:<pool>/vm-<vmid>-disk-0` | rbd |
-| NFS/CIFS | `/mnt/pve/<store>/images/<vmid>/...` | qcow2/raw |
+| SMB/CIFS | `/mnt/pve/<store>/images/<vmid>/...` | qcow2/raw |
 | Local dir | `/var/lib/vz/images/<vmid>/...` | qcow2/raw |
 
 For PVE-managed volumes, the command builder obtains the format from
@@ -92,8 +92,10 @@ pve-microvm-patch apply    # apply (done on install)
 pve-microvm-patch revert   # revert (done on removal)
 ```
 
-- Originals backed up to `/usr/share/pve-microvm/backup/`
-- dpkg trigger auto-reapplies after `qemu-server` upgrades
+- Originals and patched copies are tracked with SHA-256 manifests
+- Revert fails closed when an upstream file or backup does not match the recorded manifest
+- Recover from a refused revert with `apt-get install --reinstall qemu-server pve-manager`
+- The dpkg trigger reapplies supported patches after `qemu-server` upgrades
 
 ## Web UI integration
 
@@ -106,13 +108,6 @@ The `pve-microvm.js` extension (injected into `index.html.tpl`):
 - Shows ⚡ bolt icon for microvm-tagged VMs
 - Adds "⚡ Clone microvm" context menu on templates
 
-## Test infrastructure
+## Test profiles
 
-| Node | CPU | RAM | Role |
-|---|---|---|---|
-| **z83ii** | Intel Atom x5-Z8350, 4 cores @ 1.44 GHz | 2 GB | Stability testing on worst-case hardware |
-| **borg** | Intel Core i7-12700, 20 cores @ 4.9 GHz | 128 GB | Performance reference and multi-node testing |
-
-Both nodes run PVE 9.1.7–9.1.9 with QEMU 10.1.2 and kernel 6.17.13-2-pve.
-The z83ii is deliberately used as the primary test node — if microvms
-work well on a 2 GB Atom, they'll work anywhere.
+Development uses the low-power Atom x5-Z8350 2 GB boundary profile and a Core i7-12700 reference profile described in [Tested Hardware Profiles](cluster-hardware.md). The dated validation notes record scoped results rather than a managed-host inventory.

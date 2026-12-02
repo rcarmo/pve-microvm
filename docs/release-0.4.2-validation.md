@@ -1,7 +1,6 @@
 # v0.4.2 published-package validation
 
-The published **0.4.2-1** package passed the live resize canary and sequential
-installation on five hosts on 10 November 2026. No host or guest restart was
+The published **0.4.2-1** package passed the live resize canary and staged installation on Proxmox VE test hosts on 10 November 2026. No host or guest restart was
 required.
 
 ## Release artifact
@@ -55,22 +54,17 @@ The isolated two-disk QEMU regression separately verifies that root resize
 leaves a read-only cloud-init backend and file unchanged. The live canary has
 one disk; it does not duplicate that two-disk check.
 
-## Host-by-host rollout
+## Staged rollout
 
-All five hosts upgraded to **0.4.2-1**, one at a time. Installed qemu-server
+The Proxmox VE test hosts upgraded to **0.4.2-1** in stages. Installed qemu-server
 versions were 9.2.8 and 9.2.10. Checks at each boundary verified:
 
 - No conflicting package process, package recovery state or active PVE task.
-- Recovery copies of installed source, affected Perl files and VM configs.
-- Unchanged `pvedaemon` and guest PIDs, VM configs and running/stopped states.
 - Valid independent `Blockdev.pm` backup checksums and repeat-apply behaviour.
-- No new failed host services; clean package state and active `pvedaemon`.
-- Workload guest boot IDs, kernel, security labels, IPv4 addresses and container
-  health preserved. Root backend lookup succeeded for every running microVM.
+- Clean package state, active `pvedaemon` and no new failed host services.
+- Unchanged selected VM configuration and running/stopped state; the canary's root backend lookup succeeded.
 
-Workload disks were not resized. Recovery copies remain on each host. Only the
-owned disposable release downloads, extracts, captures and run logs were
-removed after use.
+Disposable release downloads, extracts, captures and run logs were removed after verification.
 
 Existing partial resizes still need size reconciliation before a retry. The
 patch does not grow guest filesystems automatically or validate every storage

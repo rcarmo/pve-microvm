@@ -37,9 +37,8 @@ assert_file_not_contains() {
 }
 
 test_template_rootfs_helpers() {
-    local tmp host_resolv
+    local tmp
     tmp=$(mktemp -d)
-    host_resolv=$(cat /etc/resolv.conf 2>/dev/null || true)
     # shellcheck disable=SC1091
     PVE_MICROVM_TEST_HELPERS_ONLY=1 source tools/pve-microvm-template
 
@@ -157,6 +156,8 @@ EOF
 }
 
 test_debian_guest_setup() (
+    # These locals are consumed by the eval'd template block under test.
+    # shellcheck disable=SC2034
     local tmp ROOTFS_DIR=/guest INSTALL_SSH=1 INSTALL_AGENT=0 IMAGE=fixture block
     tmp=$(mktemp -d) || return 1
     trap 'rm -rf "$tmp"' EXIT
@@ -184,6 +185,30 @@ run_test "audit safety and guest exit regressions" python3 tests/test-audit-regr
 run_test "template storage and import validation" python3 tests/test-template-storage.py
 run_test "VM lifecycle only cleans up the current disposable guest" python3 tests/test-vm-safety.py
 run_test "Debian template passes package arguments and literal guest setup" test_debian_guest_setup
+
+log "Static analysis"
+shell_files=(
+    tools/pve-microvm-template
+    tools/pve-microvm-patch
+    tools/pve-oci-import
+    tools/pve-microvm-run
+    tools/pve-microvm-bench
+    tools/build-exo-template.sh
+    tools/pve-microvm-9p
+    tools/pve-microvm-share
+    tools/pve-microvm-ssh-agent
+    tools/microvm-init
+    tools/microvm-setup
+    tools/pve-microvm-env.sh
+    tools/lib/*.sh
+    kernel/*.sh
+    scripts/*.sh
+    debian/pve-microvm.postinst
+    debian/pve-microvm.prerm
+    tests/*.sh
+)
+run_test "shellcheck warning-level shell analysis" shellcheck -S warning "${shell_files[@]}"
+run_test "Python warning-as-error compilation" python3 -W error -m py_compile tests/*.py scripts/*.py
 
 log "Shell syntax"
 for script in \
@@ -318,9 +343,9 @@ run_test "template package transactions fail closed" assert_file_not_contains to
 run_test "Enterprise Linux uses NetworkManager" assert_file_contains tools/pve-microvm-template 'systemctl enable NetworkManager\.service'
 run_test "Enterprise Linux installs full util-linux" assert_file_contains tools/pve-microvm-template 'NetworkManager systemd cloud-init util-linux'
 run_test "templates configure one packaged guest-agent service" bash -c "[ \"\$(grep -c 'configure_systemd_guest_agent \"\$ROOTFS_DIR\"' tools/pve-microvm-template)\" -eq 2 ]"
-run_test "guest-agent replacement opens the direct microVM port" assert_file_contains tools/pve-microvm-template 'exec \$qemu_ga --method=virtio-serial --path=/dev/vport1p1'
-run_test "guest-agent replacement has no named-device dependency" assert_file_not_contains tools/pve-microvm-template '^BindsTo=.*org\.qemu\.guest_agent|^ConditionPathExists=.*/dev/virtio-ports'
-run_test "templates do not create competing guest agent" assert_file_not_contains tools/pve-microvm-template 'ExecStart=.*microvm-agent|systemctl mask qemu-guest-agent.service'
+run_test "guest-agent replacement opens the direct microVM port" assert_file_contains tools/lib/vm-safety.sh 'exec \$qemu_ga --method=virtio-serial --path=/dev/vport1p1'
+run_test "guest-agent replacement has no named-device dependency" bash -c "! grep -Eq '^BindsTo=.*org\.qemu\.guest_agent|^ConditionPathExists=.*/dev/virtio-ports' tools/pve-microvm-template tools/lib/vm-safety.sh"
+run_test "templates do not create competing guest agent" bash -c "! grep -Eq 'ExecStart=.*microvm-agent|systemctl mask qemu-guest-agent.service' tools/pve-microvm-template tools/lib/vm-safety.sh"
 run_test "special templates do not hardcode vmbr0" assert_file_not_contains tools/pve-microvm-template 'bridge=vmbr0'
 
 log "Kernel config contracts"
@@ -344,6 +369,9 @@ run_test "Blockdev microvm mapping and live resize" python3 tests/test-blockdev-
 run_test "Dual-stack policy routing and marks build contract" bash tests/test-network-build.sh
 
 run_test "Public profile summaries omit host details" python3 tests/test-profile-summary.py
+run_test "MicroVM command builder and validation" perl tests/test-microvm-cmd.pl
+run_test "CLI tools, vsock CID guard and Web UI safety" python3 tests/test-tools-and-ui.py
+run_test "Packaging parity, kernel builder guards and doc/privacy hygiene" python3 tests/test-build-and-docs.py
 
 run_test "AppArmor effective config and enforcement compile" bash tests/test-apparmor-build.sh
 

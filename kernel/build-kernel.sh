@@ -15,6 +15,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ORIG_DIR="$(pwd)"
 ENV_HELPER="$SCRIPT_DIR/../tools/pve-microvm-env.sh"
 [ -f "$ENV_HELPER" ] || ENV_HELPER="$SCRIPT_DIR/../pve-microvm-env.sh"
+# shellcheck disable=SC1090
 source "$ENV_HELPER"
 pve_microvm_env kernel
 KERNEL_DIR=${PVE_MICROVM_KERNEL_DIR:-$PVE_MICROVM_BUILD_DIR/kernel}
@@ -29,28 +30,71 @@ OUTPUT=""
 # Parse arguments
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --version) VERSION="$2"; shift 2 ;;
-        --output)  OUTPUT="$2"; shift 2 ;;
+        --version)
+            if [ "$#" -lt 2 ] || [ -z "${2:-}" ] || [[ "$2" == --* ]]; then
+                echo "ERROR: --version requires a value" >&2
+                exit 2
+            fi
+            VERSION="$2"
+            shift 2
+            ;;
+        --output)
+            if [ "$#" -lt 2 ] || [ -z "${2:-}" ] || [[ "$2" == --* ]]; then
+                echo "ERROR: --output requires a value" >&2
+                exit 2
+            fi
+            OUTPUT="$2"
+            shift 2
+            ;;
         -h|--help)
             echo "Usage: $0 [--version VERSION] [--output /path/to/vmlinuz]"
             exit 0
             ;;
-        *)  shift ;;
+        *)
+            echo "ERROR: unknown argument: $1" >&2
+            exit 2
+            ;;
     esac
 done
 
-# Resolve output path (make relative paths relative to the caller's cwd)
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+    echo "ERROR: invalid kernel version '$VERSION' (expected MAJOR.MINOR or MAJOR.MINOR.PATCH)" >&2
+    exit 2
+fi
+
+# Resolve and contain the output path. Reject symlinked parent components so a
+# later copy cannot escape the project build tree.
 if [ -z "$OUTPUT" ]; then
     OUTPUT="$DEFAULT_OUTPUT"
 elif [[ "$OUTPUT" != /* ]]; then
     OUTPUT="${ORIG_DIR}/${OUTPUT}"
 fi
+RAW_OUTPUT_PARENT=$(dirname "$OUTPUT")
+[ -d "$RAW_OUTPUT_PARENT" ] || { echo 'Kernel output parent directory does not exist' >&2; exit 1; }
+component="$RAW_OUTPUT_PARENT"
+while :; do
+    [ ! -L "$component" ] || { echo 'Kernel output parent contains a symlink component' >&2; exit 1; }
+    [ "$component" != / ] || break
+    component=$(dirname "$component")
+done
+OUTPUT=$(realpath -m "$OUTPUT")
+OUTPUT_PARENT=$(dirname "$OUTPUT")
+BUILD_ROOT=$(realpath "$PVE_MICROVM_BUILD_DIR")
+CANONICAL_OUTPUT_PARENT=$(realpath "$OUTPUT_PARENT")
+[[ "$CANONICAL_OUTPUT_PARENT" = "$BUILD_ROOT/"* ]] || {
+    echo 'Kernel output must be strictly below the project build directory' >&2
+    exit 1
+}
 
 MAJOR=$(echo "$VERSION" | cut -d. -f1)
-[[ "$OUTPUT" = "$PVE_MICROVM_BUILD_DIR/"* ]] || { echo 'Kernel output must be below the project build directory' >&2; exit 1; }
 BUILD_DIR=$(mktemp -d "$PVE_MICROVM_BUILD_DIR/kernel-work.XXXXXX")
-MOD_DIR=""; INITRD_DIR=""
-cleanup() { [ -z "$MOD_DIR" ] || rm -rf "$MOD_DIR"; [ -z "$INITRD_DIR" ] || rm -rf "$INITRD_DIR"; }
+MOD_DIR=""; INITRD_DIR=""; DOWNLOAD_TMP=""
+cleanup() {
+    [ -z "$DOWNLOAD_TMP" ] || rm -f -- "$DOWNLOAD_TMP"
+    [ -z "$MOD_DIR" ] || rm -rf -- "$MOD_DIR"
+    [ -z "$INITRD_DIR" ] || rm -rf -- "$INITRD_DIR"
+    [ -z "$BUILD_DIR" ] || rm -rf -- "$BUILD_DIR"
+}
 trap cleanup EXIT
 
 echo "=== pve-microvm kernel builder ==="
@@ -58,13 +102,33 @@ echo "Kernel version: $VERSION"
 echo "Output:         $OUTPUT"
 echo ""
 
-# Verify build tools
+# Validate build tools and the static BusyBox used in the initrd before any
+# download, extraction or kernel compilation starts.
 for tool in make gcc flex bison bc; do
     command -v "$tool" >/dev/null 2>&1 || {
         echo "ERROR: missing build tool: $tool"
         echo "Install with: apt install build-essential flex bison libelf-dev bc libssl-dev"
         exit 1
     }
+done
+
+BUSYBOX=""
+if [ -f /usr/bin/busybox-static ]; then
+    BUSYBOX=/usr/bin/busybox-static
+elif BUSYBOX_PATH="$(command -v busybox 2>/dev/null || true)"; [ -n "$BUSYBOX_PATH" ]; then
+    BUSYBOX="$BUSYBOX_PATH"
+fi
+if [ -z "$BUSYBOX" ] || [ ! -x "$BUSYBOX" ] || \
+   ! file -L "$BUSYBOX" | grep -Eq 'statically linked|static-pie linked'; then
+    echo "ERROR: a statically linked BusyBox is required; run: apt install busybox-static" >&2
+    exit 1
+fi
+BUSYBOX_APPLETS=$("$BUSYBOX" --list)
+for applet in sh mount umount switch_root findfs; do
+    if ! grep -Fxq "$applet" <<< "$BUSYBOX_APPLETS"; then
+        echo "ERROR: BusyBox is missing required applet: $applet" >&2
+        exit 1
+    fi
 done
 
 # Create build directory
@@ -75,8 +139,18 @@ cd "$BUILD_DIR"
 TARBALL="$PVE_MICROVM_CACHE_DIR/kernel/linux-${VERSION}.tar.xz"
 if [ ! -f "$TARBALL" ]; then
     echo "Downloading kernel ${VERSION}..."
-    wget -q --show-progress \
-        "https://cdn.kernel.org/pub/linux/kernel/v${MAJOR}.x/linux-${VERSION}.tar.xz" -O "$TARBALL"
+    DOWNLOAD_TMP="$TARBALL.tmp.$$"
+    rm -f -- "$DOWNLOAD_TMP"
+    if ! wget -q --show-progress \
+        "https://cdn.kernel.org/pub/linux/kernel/v${MAJOR}.x/linux-${VERSION}.tar.xz" \
+        -O "$DOWNLOAD_TMP"; then
+        rm -f -- "$DOWNLOAD_TMP"
+        DOWNLOAD_TMP=""
+        echo "ERROR: failed to download kernel $VERSION" >&2
+        exit 1
+    fi
+    mv -f -- "$DOWNLOAD_TMP" "$TARBALL"
+    DOWNLOAD_TMP=""
 fi
 
 # Extract
@@ -177,70 +251,88 @@ for mod in /lib/modules/virtio.ko* /lib/modules/virtio_ring.ko* \
     [ -f "$mod" ] && insmod "$mod" 2>/dev/null
 done
 
-# Parse root= from kernel command line
+# Parse the kernel command line. Explicit root selections fail closed; only
+# an unspecified root is allowed to use the PCI/legacy device fallback.
 ROOT_DEV=""
+EXPLICIT_ROOT=0
+INIT_BIN=/sbin/init
+WAIT_ITERS=25
+ROOT_VALUE=""
 for param in $(cat /proc/cmdline); do
     case "$param" in
-        root=LABEL=*)
-            LABEL="${param#root=LABEL=}"
-            # Wait for labelled device to appear
-            for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-                ROOT_DEV=$(findfs LABEL="$LABEL" 2>/dev/null) && break
-                # Fallback: scan /dev/vd* for the label
-                for dev in /dev/vda /dev/vdb /dev/vdc /dev/vdd; do
-                    [ -b "$dev" ] || continue
-                    if blkid "$dev" 2>/dev/null | grep -q "LABEL=\"$LABEL\""; then
-                        ROOT_DEV="$dev"
-                        break 2
-                    fi
-                done
-                sleep 0.2
-            done
+        rootwait)
+            WAIT_ITERS=100
             ;;
-        root=/dev/*)
-            ROOT_DEV="${param#root=}"
-            # Wait for the device
-            for i in 1 2 3 4 5 6 7 8 9 10; do
-                [ -b "$ROOT_DEV" ] && break
-                sleep 0.2
-            done
+        root=*)
+            EXPLICIT_ROOT=1
+            ROOT_VALUE=${param#root=}
+            ;;
+        init=/*)
+            INIT_BIN=${param#init=}
             ;;
     esac
 done
 
-# Fallback: try /dev/vda if nothing parsed, then /dev/sda
-if [ -z "$ROOT_DEV" ]; then
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-        [ -b /dev/vda ] && break
-        sleep 0.2
-    done
-    ROOT_DEV=/dev/vda
-fi
+case "$ROOT_VALUE" in
+    "")
+        ;;
+    LABEL=*)
+        LABEL=${ROOT_VALUE#LABEL=}
+        i=0
+        while [ "$i" -lt "$WAIT_ITERS" ]; do
+            ROOT_DEV=$(findfs LABEL="$LABEL" 2>/dev/null) && break
+            for dev in /dev/vda /dev/vdb /dev/vdc /dev/vdd; do
+                [ -b "$dev" ] || continue
+                if command -v blkid >/dev/null 2>&1 && blkid "$dev" 2>/dev/null | grep -q "LABEL=\"$LABEL\""; then
+                    ROOT_DEV="$dev"
+                    break 2
+                fi
+            done
+            sleep 0.2
+            i=$((i + 1))
+        done
+        ;;
+    /dev/*)
+        ROOT_DEV="$ROOT_VALUE"
+        i=0
+        while [ "$i" -lt "$WAIT_ITERS" ]; do
+            [ -b "$ROOT_DEV" ] && break
+            sleep 0.2
+            i=$((i + 1))
+        done
+        ;;
+    *)
+        echo "pve-microvm: unsupported explicit root: $ROOT_VALUE" >&2
+        exec /bin/sh
+        ;;
+esac
 
-# If ROOT_DEV doesn't exist, try alternatives (handles PC/SCSI fallback)
-if [ ! -b "$ROOT_DEV" ]; then
-    for alt in /dev/sda /dev/sda1 /dev/vdb; do
-        if [ -b "$alt" ]; then
-            ROOT_DEV="$alt"
+if [ "$EXPLICIT_ROOT" -eq 0 ]; then
+    for candidate in /dev/vda /dev/sda /dev/sda1; do
+        i=0
+        while [ "$i" -lt "$WAIT_ITERS" ]; do
+            [ -b "$candidate" ] && break
+            sleep 0.2
+            i=$((i + 1))
+        done
+        if [ -b "$candidate" ]; then
+            ROOT_DEV="$candidate"
             break
         fi
     done
 fi
 
-# Mount and switch to real root
-if [ -b "$ROOT_DEV" ]; then
+if [ -n "$ROOT_DEV" ] && [ -b "$ROOT_DEV" ]; then
     mount -t ext4 "$ROOT_DEV" /mnt 2>/dev/null || mount "$ROOT_DEV" /mnt 2>/dev/null
-    if [ -x /mnt/sbin/init ] || [ -L /mnt/sbin/init ]; then
-        # Mount essential filesystems in new root BEFORE switch_root
+    if [ -x "/mnt${INIT_BIN}" ] || [ -L "/mnt${INIT_BIN}" ]; then
         mount -t devtmpfs devtmpfs /mnt/dev 2>/dev/null
         mkdir -p /mnt/dev/pts 2>/dev/null
         mount -t proc proc /mnt/proc 2>/dev/null
         mount -t sysfs sys /mnt/sys 2>/dev/null
-        # Clean up initrd mounts
         umount /proc 2>/dev/null
         umount /sys 2>/dev/null
         umount /dev 2>/dev/null
-        exec switch_root /mnt /sbin/init
+        exec switch_root /mnt "$INIT_BIN"
     fi
 fi
 
@@ -250,32 +342,14 @@ exec /bin/sh
 INITSCRIPT
 chmod 755 "$INITRD_DIR/init"
 
-# We need busybox-static for the initrd (insmod, mount, switch_root)
-# Prefer busybox-static package, then system busybox, then download
-BUSYBOX=""
-if [ -f /usr/bin/busybox-static ]; then
-    BUSYBOX=/usr/bin/busybox-static
-elif command -v busybox >/dev/null 2>&1; then
-    # Check if it's statically linked
-    if file $(which busybox) | grep -q 'statically linked'; then
-        BUSYBOX=$(which busybox)
-    fi
-fi
-if [ -z "$BUSYBOX" ]; then
-    # Download static busybox
-    echo "Downloading static busybox..."
-    curl -sL "https://busybox.net/downloads/binaries/1.35.0-x86_64-linux-musl/busybox" -o "$INITRD_DIR/bin/busybox" 2>/dev/null || \
-    curl -sL "https://www.busybox.net/downloads/binaries/1.31.0-x86_64-uclibc/busybox" -o "$INITRD_DIR/bin/busybox" 2>/dev/null || true
-    BUSYBOX="$INITRD_DIR/bin/busybox"
-fi
-if [ -n "$BUSYBOX" ] && [ -f "$BUSYBOX" ]; then
-    cp "$BUSYBOX" "$INITRD_DIR/bin/busybox" 2>/dev/null || true
-    chmod 755 "$INITRD_DIR/bin/busybox"
-    for cmd in sh mount umount insmod modprobe switch_root sleep grep dmesg cat ls ip blkid findfs; do
-        ln -sf busybox "$INITRD_DIR/bin/$cmd"
-    done
-else
-    echo "WARNING: no static busybox found, initrd may not work"
+# Copy the BusyBox binary validated during startup preflight.
+cp "$BUSYBOX" "$INITRD_DIR/bin/busybox"
+chmod 755 "$INITRD_DIR/bin/busybox"
+for cmd in sh mount umount insmod modprobe switch_root sleep grep dmesg cat ls ip findfs; do
+    ln -sf busybox "$INITRD_DIR/bin/$cmd"
+done
+if grep -Fxq blkid <<< "$BUSYBOX_APPLETS"; then
+    ln -sf busybox "$INITRD_DIR/bin/blkid"
 fi
 
 # Create cpio initramfs

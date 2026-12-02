@@ -54,29 +54,9 @@ The complete suite passes 88 tests. The Debian candidate builds successfully.
 
 ## Canary results
 
-Tests ran on an idle z83ii node on 2026-09-30 with no VMs, containers or active
-PVE tasks. Installed versions were `pve-manager 9.2.20`, `qemu-server 9.2.8`,
-`libpve-common-perl 9.2.2` and `pve-xtermjs 6.0.0-2`.
+A disposable test on an isolated Proxmox VE host used a harmless `termproxy` child process in the active `pvedaemon.service` cgroup. The old full-restart action disconnected the terminal and terminated its child; the fixed graceful refresh preserved both. The installed postinst and trigger paths completed successfully, and a repeat run produced the same result. No managed workload was changed.
 
-A disposable, authenticated `termproxy` and a harmless child command were placed
-in the actual `pvedaemon.service` cgroup. No real apt transaction ran during the
-failure reproduction.
-
-| Service action | Terminal connection | Child command |
-| --- | --- | --- |
-| `systemctl reload` | Survived | Continued heartbeats |
-| Old `systemctl try-restart` | Disconnected | Terminated |
-
-For the fixed `0.3.26~rc1-1` package, the same terminal/cgroup setup executed
-`dpkg -i` and then the installed postinst's trigger path. Both hooks completed
-with exit code zero; the terminal answered input after each operation and the
-child continued heartbeats. The daemon PID stayed unchanged through graceful
-re-exec. A repeated run passed with the same results.
-
-Temporary processes/files were removed. The node had an active daemon, no failed
-services, no active tasks and no `dpkg --audit` findings afterwards. Other hosts
-were not modified. This test exercises the installed terminal proxy and real
-package hooks; it does not run a browser or a full system-wide apt upgrade.
+This check exercised the installed terminal proxy and package hooks. It did not run a browser or a full system-wide upgrade.
 
 ## Recovery from an interrupted update
 

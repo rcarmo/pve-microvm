@@ -2,16 +2,12 @@
 
 ![pve-microvm](docs/icon-256.png)
 
-<p align="center">
-  <img src="docs/pve-microvm-demo.gif" alt="pve-microvm in the Proxmox web UI" width="720">
-</p>
-
 A Debian package that adds QEMU `microvm` machine type support to Proxmox VE.
 Runs OCI container images, [Firecracker rootfs images](docs/firecracker.md), unikernels, and alternative OS as lightweight hardware-isolated VMs.
 
 > **⚠️ Highly experimental.** This project patches `qemu-server` internals and
 > has not been tested in production. Use at your own risk. The patches are
-> fully reversible — uninstalling the package restores the original files.
+> removals and upgrades depend on verified patch manifests; rollback fails closed if upstream files or backups have changed.
 
 📝 [Blog post with some background](https://taoofmac.com/space/blog/2026/06/18/1845) · ❓ [FAQ](docs/faq.md)
 
@@ -40,11 +36,11 @@ is already on every PVE node.
 
 - **50 features shipped** — templates, cloning, networking, HA, web UI, backups
 - **21 guest OS** — 13 Linux distros + SmolBSD, OpenWrt, OPNsense, 9Front, OSv, gokrazy, Firecracker
-- **31 ms boot** (SmolBSD) to **~2 s** (Alpine) to **~8 s** (Debian)
+- **Measured boot profiles** — scoped results and limits in the [test matrix](docs/test-matrix.md)
 - **Create µVM button** in PVE web UI with OCI image picker
-- **All storage backends** — LVM, LVM-thin, ZFS, NFS, CIFS, Ceph
-- **HA + migration** — offline migration in 2 seconds, ha-manager relocate
-- **Tested on 4 nodes** — from Atom x5-Z8350 (2 GB) to i7-12700 (128 GB)
+- **Tested storage types** — LVM-thin, ZFS, local directory, SMB/CIFS and Ceph/RBD
+- **HA + migration** — offline migration and ha-manager relocate on shared storage
+- **Tested hardware profiles** — Atom x5-Z8350 with 2 GB and Core i7-12700 reference hardware
 
 ---
 
@@ -55,7 +51,7 @@ is already on every PVE node.
 curl -sLO $(curl -s https://api.github.com/repos/rcarmo/pve-microvm/releases/latest | grep browser_download_url | grep '.deb' | cut -d'"' -f4)
 dpkg -i pve-microvm_*.deb
 
-# Create a template from any OCI image
+# Create a template from a supported OCI image
 pve-microvm-template --image debian:trixie-slim
 
 # Clone and boot
@@ -64,7 +60,9 @@ qm start 901
 qm terminal 901
 ```
 
-Or use the **Create µVM** button in the PVE web UI.
+Or use the **Create µVM** button in the PVE web UI. The `standard` and `full`
+OCI template profiles install packages inside a host-root chroot, so use only
+trusted OCI base images.
 
 ---
 
@@ -88,27 +86,20 @@ Or use the **Create µVM** button in the PVE web UI.
 | Component | Description |
 |---|---|
 | **`pve-microvm-template`** | Create PVE templates from OCI images or specialist OS |
-| **`pve-oci-import`** | Convert any OCI image to a bootable microvm disk |
+| **`pve-oci-import`** | Convert supported OCI images to a bootable microvm disk |
 | **`pve-microvm-share`** | Share host directories via virtiofs |
 | **`pve-microvm-9p`** | Share host directories via 9p (no daemon) |
 | **`pve-microvm-ssh-agent`** | Forward SSH agent via vsock |
 | **`pve-microvm-run`** | Ephemeral microvms (run and destroy) |
 | **`pve-microvm-bench`** | Boot time and overhead benchmarking |
 | **Web UI** | Create µVM dialog, ⚡ icon, xterm.js console, panel hiding |
-| **Kernel** | Pre-built 6.12.22 with PCIe virtio + vsock + virtiofs |
+| **Kernel** | Pre-built 6.12.113 with PCIe virtio + vsock + virtiofs |
 
 ---
 
 ## Tested on
 
-| | z83ii (worst-case) | borg (reference) |
-|---|---|---|
-| **CPU** | Atom x5-Z8350 @ 1.44 GHz | i7-12700 @ 4.9 GHz |
-| **RAM** | 2 GB | 128 GB |
-| **PVE** | 9.1.9 (qemu-server 9.1.8) | 9.1.7 (qemu-server 9.1.6) |
-| **QEMU** | 10.1.2 | 10.1.2 |
-
-Full cluster: 4 nodes — see [Cluster Hardware](docs/cluster-hardware.md).
+Tests use a low-power boundary profile with an Intel Atom x5-Z8350 and 2 GB RAM, plus an Intel Core i7-12700 reference profile. Storage validation covers LVM-thin, ZFS, local directory, SMB/CIFS and Ceph/RBD at the scopes recorded in the [test matrix](docs/test-matrix.md). See [Tested Hardware Profiles](docs/cluster-hardware.md).
 
 ---
 
@@ -125,7 +116,7 @@ Full cluster: 4 nodes — see [Cluster Hardware](docs/cluster-hardware.md).
 - **[Firecracker Compatibility](docs/firecracker.md)** — importing rootfs images
 - **[High Availability](docs/ha.md)** — migration, HA relocate
 - **[Test Matrix](docs/test-matrix.md)** — distros, features, hardware
-- **[Cluster Hardware](docs/cluster-hardware.md)** — all 4 nodes
+- **[Tested Hardware Profiles](docs/cluster-hardware.md)** — boundary and reference profiles
 - **[Known Issues](docs/known-issues.md)** — workarounds and fixes
 - **[Limitations](docs/limitations.md)** — what doesn't work (yet)
 - **[Troubleshooting](docs/troubleshooting.md)** — common problems

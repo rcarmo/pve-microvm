@@ -2,16 +2,43 @@
 # Pre-release CPU/allocation captures are deleted immediately after analysis.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck disable=SC1091
 source "$ROOT/tools/pve-microvm-env.sh"
 pve_microvm_env tests
 command -v valgrind >/dev/null || { echo 'Install valgrind before running profiled tests' >&2; exit 1; }
 RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)-$$
 REPORT="$PVE_MICROVM_RUN_DIR/profiles/$RUN_ID"
 mkdir -p "$REPORT"
+trap 'rm -rf "$REPORT"' EXIT
+# Valgrind passes its tool name as argv[0] to traced executables. uutils
+# coreutils rejects that name because these binaries are multicall symlinks.
+DATE_TARGET=$(readlink -f /usr/bin/date)
+CAT_TARGET=$(readlink -f /usr/bin/cat)
+if [[ "$DATE_TARGET" == *uutils* || "$DATE_TARGET" == *cargo/bin/coreutils* || \
+      "$CAT_TARGET" == *uutils* || "$CAT_TARGET" == *cargo/bin/coreutils* ]]; then
+    [ -x /usr/bin/gnudate ] || {
+        echo 'Install gnu-coreutils before running Valgrind child tracing on uutils hosts' >&2
+        exit 1
+    }
+    mkdir -p "$REPORT/gnu-bin"
+    while IFS= read -r gnu_tool; do
+        case "$gnu_tool" in
+            /usr/bin/gnu*)
+                [ -x "$gnu_tool" ] || continue
+                ln -sf "$gnu_tool" "$REPORT/gnu-bin/${gnu_tool#/usr/bin/gnu}"
+                ;;
+        esac
+    done < <(dpkg -L gnu-coreutils)
+    export PATH="$REPORT/gnu-bin:$PATH"
+    hash -r
+fi
+if [[ "${1-}" == "--check-child-tracing" ]]; then
+    valgrind --tool=memcheck --trace-children=yes --error-exitcode=99 \
+        bash -c 'date +%s >/dev/null && mktemp -u >/dev/null'
+    exit $?
+fi
 SUMMARY="$ROOT/docs/profiling/latest.md"
 mkdir -p "$(dirname "$SUMMARY")"
-# Delete complete/probe captures even when a test or annotation fails.
-trap 'rm -rf "$REPORT"' EXIT
 {
     git -C "$ROOT" rev-parse HEAD
     git -C "$ROOT" status --short
@@ -24,11 +51,11 @@ trap 'rm -rf "$REPORT"' EXIT
     printf 'Workload: full mock/static suite; TMPDIR=%s\n' "$TMPDIR"
 } > "$REPORT/receipt.txt"
 set +e
-valgrind --tool=callgrind --trace-children=yes \
+PVE_MICROVM_UNDER_VALGRIND=1 valgrind --tool=callgrind --trace-children=yes \
     --callgrind-out-file="$REPORT/cpu.%p" --log-file="$REPORT/callgrind.%p.log" \
     bash "$ROOT/tests/run-tests.sh" > "$REPORT/cpu-tests.log" 2>&1
 cpu_rc=$?
-valgrind --tool=memcheck --trace-children=yes --xtree-memory=full \
+PVE_MICROVM_UNDER_VALGRIND=1 valgrind --tool=memcheck --trace-children=yes --xtree-memory=full \
     --xtree-memory-file="$REPORT/heap.%p" --log-file="$REPORT/memcheck.%p.log" \
     bash "$ROOT/tests/run-tests.sh" > "$REPORT/tests.log" 2>&1
 heap_rc=$?
