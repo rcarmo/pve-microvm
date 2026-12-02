@@ -18,6 +18,7 @@ set -euo pipefail
 # Source-tree and installed tools share the same explicit host mapping.
 ENV_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pve-microvm-env.sh"
 [ -f "$ENV_HELPER" ] || ENV_HELPER=/usr/share/pve-microvm/pve-microvm-env.sh
+# shellcheck source=tools/pve-microvm-env.sh
 source "$ENV_HELPER"
 source "${ENV_HELPER%/*}/lib/vm-safety.sh"
 pve_microvm_env template
@@ -42,6 +43,9 @@ INSTALL_DOCKER=1
 INSTALL_SSH=1
 INSTALL_AGENT=1
 PROFILE=""
+EXPLICIT_NO_DOCKER=0
+EXPLICIT_NO_SSH=0
+EXPLICIT_NO_AGENT=0
 # Auto-detect kernel + initrd
 if [ -f "/usr/share/pve-microvm/vmlinuz" ]; then
     KERNEL="/usr/share/pve-microvm/vmlinuz"
@@ -60,18 +64,7 @@ log() { echo "[$PROG] $*"; }
 die() { echo "[$PROG] ERROR: $*" >&2; exit 1; }
 
 ensure_rootfs_resolver() {
-    local rootfs="$1"
-    mkdir -p "$rootfs/etc"
-    # OCI images commonly ship an empty file or a symlink whose target does
-    # not exist inside the unpacked rootfs. Both break package transactions.
-    if [ -L "$rootfs/etc/resolv.conf" ] || [ ! -s "$rootfs/etc/resolv.conf" ]; then
-        rm -f "$rootfs/etc/resolv.conf"
-        if [ -s /etc/resolv.conf ]; then
-            cp -L /etc/resolv.conf "$rootfs/etc/resolv.conf"
-        else
-            echo "nameserver 1.1.1.1" > "$rootfs/etc/resolv.conf"
-        fi
-    fi
+    pve_microvm_ensure_resolv_conf "$1"
 }
 
 is_enterprise_linux_rootfs() {
@@ -97,43 +90,7 @@ rpm_base_packages() {
 }
 
 configure_systemd_guest_agent() {
-    local rootfs="$1" qemu_ga=""
-
-    if [ -x "$rootfs/usr/sbin/qemu-ga" ]; then
-        qemu_ga="/usr/sbin/qemu-ga"
-    elif [ -x "$rootfs/usr/bin/qemu-ga" ]; then
-        qemu_ga="/usr/bin/qemu-ga"
-    else
-        die "qemu-guest-agent is installed but qemu-ga was not found"
-    fi
-
-    # Older templates created a second service which could contend with the
-    # packaged agent for the same port. Keep one service and override only its
-    # device discovery: the initrd hand-off may expose /dev/vport1p1 without
-    # replaying the udev event that creates /dev/virtio-ports/<name>.
-    mkdir -p "$rootfs/etc/systemd/system"
-    rm -f "$rootfs/etc/systemd/system/microvm-agent.service"
-    rm -f "$rootfs/etc/systemd/system/multi-user.target.wants/microvm-agent.service"
-    rm -f "$rootfs/etc/systemd/system/qemu-guest-agent.service"
-    rm -rf "$rootfs/etc/systemd/system/qemu-guest-agent.service.d"
-
-    # Replace the vendor unit by name, keeping one packaged-agent process. A
-    # drop-in is insufficient on Debian because qemu-guest-agent's systemd
-    # generator retains the failed named-device activation state.
-    cat > "$rootfs/etc/systemd/system/qemu-guest-agent.service" <<EOF
-[Unit]
-Description=QEMU Guest Agent for microVM
-After=local-fs.target
-
-[Service]
-Type=simple
-ExecStart=/bin/sh -c 'i=0; while test \$i -lt 60; do test -c /dev/vport1p1 && exec $qemu_ga --method=virtio-serial --path=/dev/vport1p1; i=\$((i + 1)); sleep 1; done; exit 1'
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-EOF
+    pve_microvm_configure_systemd_guest_agent "$1" || die "cannot configure qemu-guest-agent"
 }
 
 validate_template_storage() {
@@ -237,7 +194,7 @@ Options:
   --help             Show this help
 
 Profiles:
-  minimal   — busybox init, no packages, no network services (fastest boot)
+  minimal   — skip package installation and first-boot setup (fastest boot)
   standard  — systemd, cloud-init, DHCP, SSH, guest agent (default)
   full      — standard + Docker CE
 
@@ -276,15 +233,19 @@ load_config() {
 }
 
 list_templates() {
+    local qm_list config vmid name status rest
+    qm_list=$(qm list) || return 1
     log "Existing microvm templates:"
-    qm list 2>/dev/null | while read -r vmid name status mem pid; do
+    while read -r vmid name status rest; do
         [ "$vmid" = "VMID" ] && continue
-        conf="/etc/pve/qemu-server/${vmid}.conf"
-        [ -f "$conf" ] || continue
-        if grep -q 'machine:.*microvm' "$conf" 2>/dev/null && grep -q 'template:' "$conf" 2>/dev/null; then
+        pve_microvm_validate_vmid "$vmid" || continue
+        config=$(qm config "$vmid" --current 1) || continue
+        grep -Eq '^template:[[:space:]]*1$' <<< "$config" || continue
+        if grep -Eq '^machine:[[:space:]]*microvm($|,)' <<< "$config" || \
+           grep -Eq '^tags:.*(^|[;,[:space:]])microvm($|[;,[:space:]])' <<< "$config"; then
             echo "  VMID $vmid  name=$name  status=$status"
         fi
-    done
+    done <<< "$qm_list"
 }
 
 ACTION="create"
@@ -323,9 +284,9 @@ while [[ $# -gt 0 ]]; do
         --bridge=*)    BRIDGE="${1#*=}"; [ -n "$BRIDGE" ] || die "--bridge requires a value"; shift ;;
         --profile)     PROFILE=$(require_value "$1" "${2:-}"); shift 2 ;;
         --profile=*)   PROFILE="${1#*=}"; [ -n "$PROFILE" ] || die "--profile requires a value"; shift ;;
-        --no-docker)   INSTALL_DOCKER=0; shift ;;
-        --no-ssh)      INSTALL_SSH=0; shift ;;
-        --no-agent)    INSTALL_AGENT=0; shift ;;
+        --no-docker)   EXPLICIT_NO_DOCKER=1; INSTALL_DOCKER=0; shift ;;
+        --no-ssh)      EXPLICIT_NO_SSH=1; INSTALL_SSH=0; shift ;;
+        --no-agent)    EXPLICIT_NO_AGENT=1; INSTALL_AGENT=0; shift ;;
         --list)        ACTION="list"; shift ;;
         --refresh)     shift ;;
         --help|-h)     usage 0 ;;
@@ -335,6 +296,8 @@ done
 
 [[ "$MEMORY" =~ ^[0-9]+$ ]] && [ "$MEMORY" -gt 0 ] || die "--memory must be a positive integer (MiB)"
 [[ "$CORES" =~ ^[0-9]+$ ]] && [ "$CORES" -gt 0 ] || die "--cores must be a positive integer"
+[[ "$DISK_SIZE" =~ ^[1-9][0-9]*[KMGT]?$ ]] || die "--disk-size must be a positive size such as 512M or 2G"
+[[ "$BRIDGE" =~ ^[A-Za-z0-9_.-]+$ ]] || die "--bridge must contain only letters, digits, '_', '.', or '-'"
 
 # Apply profile presets
 case "$PROFILE" in
@@ -352,9 +315,22 @@ case "$PROFILE" in
         ;;
     *) die "unknown profile: $PROFILE (use minimal, standard, or full)" ;;
 esac
+[ "$EXPLICIT_NO_DOCKER" -eq 1 ] && INSTALL_DOCKER=0
+[ "$EXPLICIT_NO_SSH" -eq 1 ] && INSTALL_SSH=0
+[ "$EXPLICIT_NO_AGENT" -eq 1 ] && INSTALL_AGENT=0
 
 if [ "$ACTION" = "list" ]; then
     list_templates
+    exit 0
+fi
+
+# gokrazy only prints external build instructions and needs no local VM,
+# kernel, OCI, storage, or package-tool preflight.
+if echo "$IMAGE" | grep -qi '^gokrazy'; then
+    log "gokrazy detected"
+    log "gokrazy builds are created with the gok CLI tool, not from OCI images."
+    log "  gok -i virtual overwrite --full $PVE_MICROVM_BUILD_DIR/gokrazy.img"
+    log "Then create a q35 VM and import that image using a free VM ID."
     exit 0
 fi
 
@@ -362,18 +338,27 @@ fi
 pve_microvm_require_free_id "$TEMPLATE_VMID" \
     || die "cannot confirm VM ID $TEMPLATE_VMID is free; select a free ID with --vmid"
 
-# Validate tools
-for tool in skopeo umoci qemu-img mkfs.ext4 findmnt awk; do
-    command -v "$tool" >/dev/null 2>&1 || die "required tool not found: $tool"
-done
+case "${IMAGE,,}" in
+    9front*|openwrt*|opnsense*|osv*)
+        for tool in curl qm; do command -v "$tool" >/dev/null 2>&1 || die "required tool not found: $tool"; done
+        ;;
+    *)
+        for tool in skopeo umoci qemu-img mkfs.ext4 findmnt qm; do
+            command -v "$tool" >/dev/null 2>&1 || die "required tool not found: $tool"
+        done
+        ;;
+esac
 
-if [ ! -f "$KERNEL" ]; then
+case "${IMAGE,,}" in
+    9front*|openwrt*|opnsense*|osv*) ;;
+    *) if [ ! -f "$KERNEL" ]; then
     # Fallback to host kernel
     KERNEL="/boot/vmlinuz-$(uname -r)"
     INITRD="/boot/initrd.img-$(uname -r)"
     [ -f "$KERNEL" ] || die "no kernel found (neither shipped nor host)"
     log "Using host kernel: $KERNEL"
-fi
+    fi ;;
+esac
 
 # Refuse unusable storage before pulling or building images.
 # OSv is diskless; gokrazy only prints external build instructions.
@@ -399,20 +384,33 @@ cleanup_build() {
         umount "$ROOTFS_DIR/sys" 2>/dev/null || true
         umount "$ROOTFS_DIR/proc" 2>/dev/null || true
     fi
-    # Never recurse into a failed bind unmount (which could delete host files).
-    local mount_targets
+    local mount_targets matcher_status
     if ! mount_targets=$(findmnt -rn -o TARGET); then
         log "WARNING: cannot inspect mounts; preserving $WORKDIR"
         return
     fi
-    if printf '%s\n' "$mount_targets" | awk -v root="$WORKDIR" '
-        $0 == root || index($0, root "/") == 1 { found=1 }
-        END { exit !found }
-    '; then
+    if python3 -S -c '
+import os, re, sys
+root = os.fsencode(sys.argv[1]).rstrip(b"/") or b"/"
+targets = os.fsencode(sys.argv[2])
+def decode(raw):
+    return re.sub(rb"\\x([0-9A-Fa-f]{2})", lambda m: bytes([int(m.group(1), 16)]), raw)
+for raw in targets.splitlines():
+    target = decode(raw)
+    if target == root or (root != b"/" and target.startswith(root + b"/")):
+        sys.exit(0)
+sys.exit(1)
+' "$WORKDIR" "$mount_targets"; then
         log "WARNING: mounts remain below $WORKDIR; preserving build directory"
         return
+    else
+        matcher_status=$?
+        if [ "$matcher_status" -ne 1 ]; then
+            log "WARNING: cannot verify mounts; preserving $WORKDIR"
+            return
+        fi
     fi
-    rm -rf "$WORKDIR"
+    rm -rf -- "$WORKDIR"
 }
 trap cleanup_build EXIT
 
@@ -442,7 +440,7 @@ if echo "$IMAGE" | grep -qi '^9front'; then
         --serial0 socket \
         --vga serial0 \
         --tags "$TAGS,9front"
-    qm set "$TEMPLATE_VMID" --delete vmgenid --delete smbios1 2>/dev/null || true
+    qm set "$TEMPLATE_VMID" --delete vmgenid,smbios1 2>/dev/null || true
 
     # Import the qcow2
     log "Importing disk to $STORAGE..."
@@ -479,7 +477,8 @@ if echo "$IMAGE" | grep -qi '^osv'; then
     OSV_KERNEL="$WORKDIR/osv-loader.elf"
 
     log "Downloading OSv loader (2.5 MB compressed)..."
-    gunzip "$OSV_GZ" || die "download failed"
+    curl -fsSL --retry 3 "$OSV_URL" -o "$OSV_GZ" || die "download failed"
+    gunzip "$OSV_GZ" || die "decompress failed"
 
     # OSv boots via -kernel with its own loader
     log "Creating OSv template VM $TEMPLATE_VMID..."
@@ -492,7 +491,7 @@ if echo "$IMAGE" | grep -qi '^osv'; then
         --serial0 socket \
         --vga serial0 \
         --tags "$TAGS,osv,unikernel"
-    qm set "$TEMPLATE_VMID" --delete vmgenid --delete smbios1 2>/dev/null || true
+    qm set "$TEMPLATE_VMID" --delete vmgenid,smbios1 2>/dev/null || true
 
     # Install OSv loader as the kernel
     install -m 644 "$OSV_KERNEL" /usr/share/pve-microvm/osv-loader
@@ -509,29 +508,6 @@ if echo "$IMAGE" | grep -qi '^osv'; then
     exit 0
 fi
 
-# ── gokrazy special case ────────────────────────────────────
-if echo "$IMAGE" | grep -qi '^gokrazy'; then
-    log "gokrazy detected"
-    log ""
-    log "gokrazy builds are created with the gok CLI tool, not from OCI images."
-    log "To create a gokrazy microvm:"
-    log ""
-    log "  1. Install gok: go install github.com/gokrazy/tools/cmd/gok@latest"
-    log "  2. Create instance: gok -i virtual new"
-    log "  3. Build image: gok -i virtual overwrite --full $PVE_MICROVM_BUILD_DIR/gokrazy.img"
-    log "  4. Import to PVE:"
-    log "     qm create $TEMPLATE_VMID --machine q35 --memory $MEMORY --cores $CORES \\"
-    log "       --net0 virtio,bridge=$BRIDGE --serial0 socket --vga serial0"
-    log "     qm importdisk $TEMPLATE_VMID $PVE_MICROVM_BUILD_DIR/gokrazy.img $STORAGE"
-    log "     qm set $TEMPLATE_VMID --scsi0 $STORAGE:vm-${TEMPLATE_VMID}-disk-0 --boot order=scsi0"
-    log "     qm template $TEMPLATE_VMID"
-    log ""
-    log "gokrazy boots from disk via BIOS (q35 machine type)."
-    log "Serial console works with -nographic."
-    log "See: https://gokrazy.org/userguide/qemu/"
-    exit 0
-fi
-
 # ── OpenWrt ──────────────────────────────────────────────────────
 if echo "$IMAGE" | grep -qi '^openwrt'; then
     log "OpenWrt detected — downloading x86-64 combined image"
@@ -541,7 +517,7 @@ if echo "$IMAGE" | grep -qi '^openwrt'; then
     OPENWRT_IMG="$WORKDIR/openwrt.img"
 
     log "Downloading OpenWrt $OPENWRT_VER (13 MB compressed)..."
-    curl -sL "$OPENWRT_URL" -o "$OPENWRT_GZ" || die "download failed"
+    curl -fsSL --retry 3 "$OPENWRT_URL" -o "$OPENWRT_GZ" || die "download failed"
     gunzip "$OPENWRT_GZ" || die "decompress failed"
 
     log "Creating OpenWrt template VM $TEMPLATE_VMID..."
@@ -586,7 +562,7 @@ if echo "$IMAGE" | grep -qi '^opnsense'; then
 
     log "Downloading OPNsense $OPNSENSE_VER (~500 MB compressed)..."
     log "This may take several minutes."
-    curl -sL "${OPNSENSE_MIRROR}/${OPNSENSE_FILE}" -o "$OPNSENSE_BZ2" || die "download failed"
+    curl -fsSL --retry 3 "${OPNSENSE_MIRROR}/${OPNSENSE_FILE}" -o "$OPNSENSE_BZ2" || die "download failed"
     log "Decompressing (~2.5 GB)..."
     bunzip2 "$OPNSENSE_BZ2" || die "decompress failed"
 
@@ -632,17 +608,16 @@ if echo "$IMAGE" | grep -qi '^smolbsd'; then
     done
 
     SMOLBSD_DIR="$WORKDIR/smolBSD"
-    git clone --depth 1 https://github.com/NetBSDfr/smolBSD.git "$SMOLBSD_DIR" 2>&1 | tail -n 1
+    git clone --depth 1 https://github.com/NetBSDfr/smolBSD.git "$SMOLBSD_DIR"
 
     log "Building SmolBSD rescue image..."
-    cd "$SMOLBSD_DIR"
-    bmake rescue ARCH=amd64 2>&1 | tail -n 3
+    ( cd "$SMOLBSD_DIR" && bmake rescue ARCH=amd64 )
 
-    [ -f images/rescue-amd64.img ] || die "SmolBSD build failed"
-    [ -f kernels/netbsd-SMOL ] || die "SmolBSD kernel not found"
+    [ -f "$SMOLBSD_DIR/images/rescue-amd64.img" ] || die "SmolBSD build failed"
+    [ -f "$SMOLBSD_DIR/kernels/netbsd-SMOL" ] || die "SmolBSD kernel not found"
 
     log "Installing SmolBSD kernel..."
-    install -m 644 kernels/netbsd-SMOL /usr/share/pve-microvm/netbsd-smol
+    install -m 644 "$SMOLBSD_DIR/kernels/netbsd-SMOL" /usr/share/pve-microvm/netbsd-smol
 
     log "Creating SmolBSD template VM $TEMPLATE_VMID..."
     qm create "$TEMPLATE_VMID" \
@@ -656,7 +631,7 @@ if echo "$IMAGE" | grep -qi '^smolbsd'; then
         --args "-kernel /usr/share/pve-microvm/netbsd-smol -append \"console=com root=dk0\"" 2>&1 || die "qm create failed"
 
     log "Importing disk..."
-    import_template_disk images/rescue-amd64.img
+    import_template_disk "$SMOLBSD_DIR/images/rescue-amd64.img"
     attach_template_disk scsi0
 
     log "Converting to template..."
@@ -694,16 +669,19 @@ umoci unpack --image "$OCI_DIR:latest" "$BUNDLE_DIR" >/dev/null 2>&1
 
 # Step 3: Prepare for microvm boot
 log "Preparing rootfs..."
-for dir in proc sys dev dev/pts run tmp sbin usr/local/bin usr/sbin; do
-    mkdir -p "$ROOTFS_DIR/$dir"
-done
+pve_microvm_prepare_rootfs_dirs "$ROOTFS_DIR" \
+    proc sys dev dev/pts run tmp var var/run etc etc/systemd \
+    etc/systemd/system etc/systemd/system/multi-user.target.wants \
+    etc/systemd/system/getty.target.wants etc/apt etc/apt/sources.list.d \
+    sbin usr usr/bin usr/sbin usr/local usr/local/bin \
+    || die "unsafe rootfs paths in $IMAGE"
 
 # Install init system for the rootfs
 MICROVM_INIT="/usr/share/pve-microvm/microvm-init"
 
 if [ -d "$ROOTFS_DIR/lib/systemd/system" ] && [ -f "$ROOTFS_DIR/lib/systemd/systemd" ]; then
     log "systemd detected — configuring for serial console"
-    mkdir -p "$ROOTFS_DIR/etc/systemd/system/getty.target.wants"
+    pve_microvm_assert_rootfs_file_target "$ROOTFS_DIR" etc/systemd/system/getty.target.wants/serial-getty@ttyS0.service || exit 1
     ln -sf /lib/systemd/system/serial-getty@.service \
         "$ROOTFS_DIR/etc/systemd/system/getty.target.wants/serial-getty@ttyS0.service" 2>/dev/null || true
     sed -i 's|^root:[^:]*:|root::|' "$ROOTFS_DIR/etc/shadow" 2>/dev/null || true
@@ -712,6 +690,7 @@ elif [ -f "$ROOTFS_DIR/bin/busybox" ]; then
     log "busybox detected — configuring inittab for ttyS0"
     mkdir -p "$ROOTFS_DIR/sbin"
     [ -f "$ROOTFS_DIR/sbin/init" ] || ln -sf ../bin/busybox "$ROOTFS_DIR/sbin/init"
+    pve_microvm_assert_rootfs_file_target "$ROOTFS_DIR" etc/inittab || exit 1
     cat > "$ROOTFS_DIR/etc/inittab" <<'INITTAB'
 ::sysinit:/bin/mount -t proc proc /proc
 ::sysinit:/bin/mount -t sysfs sys /sys
@@ -726,6 +705,10 @@ INITTAB
 else
     log "no init found — installing microvm-init"
     if [ -f "$MICROVM_INIT" ]; then
+        pve_microvm_prepare_rootfs_dirs "$ROOTFS_DIR" sbin || exit 1
+        if [ -L "$ROOTFS_DIR/sbin/init" ]; then rm -f "$ROOTFS_DIR/sbin/init"; fi
+        pve_microvm_assert_rootfs_file_target "$ROOTFS_DIR" sbin/microvm-init || exit 1
+        pve_microvm_assert_rootfs_file_target "$ROOTFS_DIR" sbin/init || exit 1
         install -m 755 "$MICROVM_INIT" "$ROOTFS_DIR/sbin/microvm-init"
         ln -sf microvm-init "$ROOTFS_DIR/sbin/init"
     fi
@@ -738,16 +721,26 @@ fi
 
 # Install the setup script for first-boot package installation
 MICROVM_SETUP="/usr/share/pve-microvm/microvm-setup"
-if [ -f "$MICROVM_SETUP" ]; then
+if [ "$PROFILE" != "minimal" ] && \
+   ([ -f "$ROOTFS_DIR/usr/bin/apt-get" ] || [ -f "$ROOTFS_DIR/usr/bin/dpkg" ]) && \
+   [ -f "$MICROVM_SETUP" ]; then
     log "Installing first-boot setup script..."
+    pve_microvm_assert_rootfs_file_target "$ROOTFS_DIR" usr/local/bin/microvm-setup || exit 1
     install -m 755 "$MICROVM_SETUP" "$ROOTFS_DIR/usr/local/bin/microvm-setup"
 
     # Create profile flag files for the setup script
-    [ "$INSTALL_DOCKER" -eq 0 ] && touch "$ROOTFS_DIR/etc/microvm-no-docker"
+    [ "$INSTALL_DOCKER" -eq 0 ] && {
+        pve_microvm_assert_rootfs_file_target "$ROOTFS_DIR" etc/microvm-no-docker || exit 1
+        touch "$ROOTFS_DIR/etc/microvm-no-docker"
+    }
+    [ "$INSTALL_AGENT" -eq 0 ] && {
+        pve_microvm_assert_rootfs_file_target "$ROOTFS_DIR" etc/microvm-no-agent || exit 1
+        touch "$ROOTFS_DIR/etc/microvm-no-agent"
+    }
 
     # Create a systemd service to run it on first boot (if systemd will be used)
     if [ -d "$ROOTFS_DIR/etc/systemd/system" ] || [ -d "$ROOTFS_DIR/lib/systemd" ]; then
-        mkdir -p "$ROOTFS_DIR/etc/systemd/system/multi-user.target.wants"
+        pve_microvm_assert_rootfs_file_target "$ROOTFS_DIR" etc/systemd/system/microvm-setup.service || exit 1
         cat > "$ROOTFS_DIR/etc/systemd/system/microvm-setup.service" <<'SVCUNIT'
 [Unit]
 Description=microvm first-boot setup
@@ -778,7 +771,9 @@ ensure_rootfs_resolver "$ROOTFS_DIR"
 
 # Step 4: Install essential packages via chroot
 # trixie-slim has no networking tools — install them at build time
-if [ -f "$ROOTFS_DIR/usr/bin/apt-get" ] || [ -f "$ROOTFS_DIR/usr/bin/dpkg" ]; then
+if [ "$PROFILE" = "minimal" ]; then
+    log "Minimal profile — skipping package installation"
+elif [ -f "$ROOTFS_DIR/usr/bin/apt-get" ] || [ -f "$ROOTFS_DIR/usr/bin/dpkg" ]; then
     log "Installing base packages via chroot..."
 
     # Bind-mount host resources for chroot
@@ -1040,6 +1035,11 @@ fi
 
 # Step 4: Create disk image
 log "Creating $DISK_SIZE disk..."
+umount "$ROOTFS_DIR/dev/pts" 2>/dev/null || true
+umount "$ROOTFS_DIR/dev" 2>/dev/null || true
+umount "$ROOTFS_DIR/sys" 2>/dev/null || true
+umount "$ROOTFS_DIR/proc" 2>/dev/null || true
+pve_microvm_assert_no_mounts_under "$ROOTFS_DIR" || die "refusing to image rootfs with residual mounts"
 RAW="$WORKDIR/disk.raw"
 truncate -s "$DISK_SIZE" "$RAW"
 mkfs.ext4 -F -L microvm-root -d "$ROOTFS_DIR" "$RAW" >/dev/null 2>&1
@@ -1062,12 +1062,12 @@ qm create "$TEMPLATE_VMID" \
     --net0 "virtio,bridge=$BRIDGE" \
     --serial0 socket \
     --vga serial0 \
-    --agent 1 \
+    --agent "$INSTALL_AGENT" \
     --tags "$TAGS" \
     --args "$KERNEL_ARGS"
 
 # Remove options that microvm doesn't support (auto-set by qm create)
-qm set "$TEMPLATE_VMID" --delete vmgenid --delete smbios1 2>/dev/null || true
+qm set "$TEMPLATE_VMID" --delete vmgenid,smbios1 2>/dev/null || true
 
 # Step 6: Import disk
 log "Importing disk to $STORAGE..."

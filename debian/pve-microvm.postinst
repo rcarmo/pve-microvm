@@ -4,6 +4,9 @@ set -e
 
 case "$1" in
     configure)
+        if [ -d /var/run/pve-microvm ] && [ ! -L /var/run/pve-microvm ]; then
+            chmod 0700 /var/run/pve-microvm || true
+        fi
         # Refresh the installed module/UI and apply patches only if qemu-server
         # does not already contain them. Do not remove the stamp here: doing so
         # made package upgrades re-insert duplicate Perl blocks.

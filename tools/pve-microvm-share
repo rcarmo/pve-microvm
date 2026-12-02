@@ -1,94 +1,143 @@
 #!/bin/bash
-# pve-microvm-share — share a host directory into a microvm guest via virtiofs
-#
-# Usage:
-#   pve-microvm-share <vmid> <host-path>     # start sharing
-#   pve-microvm-share <vmid> --stop          # stop sharing
-#   pve-microvm-share <vmid> --status        # check status
-#
-# The guest mounts with:
-#   mount -t virtiofs shared /mnt/shared
-#
-# Requires: virtiofsd, the VM must be stopped when starting the share
+# pve-microvm-share — share a host directory through virtiofs
 
 set -euo pipefail
 
+ENV_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pve-microvm-env.sh"
+[ -f "$ENV_HELPER" ] || ENV_HELPER=/usr/share/pve-microvm/pve-microvm-env.sh
+# shellcheck source=tools/pve-microvm-env.sh
+source "$ENV_HELPER"
+source "${ENV_HELPER%/*}/lib/vm-safety.sh"
+
 PROG=$(basename "$0")
-VMID="${1:-}"
-HOSTPATH="${2:-}"
-SOCKET_DIR="/var/run/pve-microvm"
+RUNTIME_DIR="${PVE_MICROVM_RUNTIME_DIR:-/var/run/pve-microvm}"
+QEMU_RUN_DIR="${PVE_MICROVM_QEMU_RUN_DIR:-/var/run/qemu-server}"
+: "$QEMU_RUN_DIR"
+VMID=${1:-}
+HOSTPATH=${2:-}
 
 usage() {
-    echo "Usage: $PROG <vmid> <host-path>    # share directory"
-    echo "       $PROG <vmid> --stop         # stop sharing"
-    echo "       $PROG <vmid> --status       # check status"
-    echo ""
-    echo "Guest mount: mount -t virtiofs shared /mnt/shared"
-    exit 1
+    cat <<EOF
+Usage: $PROG <vmid> <host-path>
+       $PROG <vmid> --stop
+       $PROG <vmid> --status
+EOF
+    exit "${1:-0}"
 }
 
-[ -n "$VMID" ] || usage
+case "${VMID:-}" in --help|-h) usage 0 ;; esac
+[ -n "$VMID" ] || usage 1
+pve_microvm_validate_vmid "$VMID" || exit 1
+[ -n "$HOSTPATH" ] || usage 1
+pve_microvm_ensure_runtime_dir "$RUNTIME_DIR" || exit 1
+LOCKFILE="$RUNTIME_DIR/.${VMID}-share.lock"
+if [ "$HOSTPATH" != --status ]; then
+    (umask 077; : > "$LOCKFILE")
+    chmod 0600 "$LOCKFILE"
+    exec 9>"$LOCKFILE"
+    flock 9
+fi
+SOCKET="$RUNTIME_DIR/${VMID}-virtiofs.sock"
+PIDFILE="$RUNTIME_DIR/${VMID}-virtiofsd.pid"
 
-SOCKET="$SOCKET_DIR/${VMID}-virtiofs.sock"
-PIDFILE="$SOCKET_DIR/${VMID}-virtiofsd.pid"
+proc_starttime() {
+    local stat_line after_comm
+    local -a fields
+    [[ ${1:-} =~ ^[0-9]+$ ]] && [ -r "/proc/$1/stat" ] || return 1
+    IFS= read -r stat_line < "/proc/$1/stat" || return 1
+    [[ $stat_line == *") "* ]] || return 1
+    after_comm=${stat_line##*) }
+    read -r -a fields <<< "$after_comm"
+    [[ ${fields[19]:-} =~ ^[0-9]+$ ]] || return 1
+    printf '%s\n' "${fields[19]}"
+}
 
-mkdir -p "$SOCKET_DIR"
+stop_share() {
+    local pid="" starttime="" current
+    [ -f "$PIDFILE" ] || { rm -f -- "$SOCKET"; return 0; }
+    read -r pid starttime < "$PIDFILE" || true
+    if [[ $pid =~ ^[0-9]+$ ]] && [[ $starttime =~ ^[0-9]+$ ]] &&
+       current=$(proc_starttime "$pid") && [ "$current" = "$starttime" ] &&
+       pve_microvm_verify_pid_cmdline "$pid" virtiofsd &&
+       pve_microvm_verify_pid_cmdline "$pid" "$SOCKET"; then
+        kill -TERM "$pid" 2>/dev/null || true
+        for ((i = 0; i < 50; i++)); do
+            if ! kill -0 "$pid" 2>/dev/null; then break; fi
+            sleep 0.1
+        done
+        if kill -0 "$pid" 2>/dev/null; then
+            echo "ERROR: virtiofsd PID $pid did not exit" >&2
+            return 1
+        fi
+    elif kill -0 "${pid:-0}" 2>/dev/null; then
+        echo "ERROR: refusing to stop PID $pid: process identity does not match this share" >&2
+        return 1
+    fi
+    rm -f -- "$PIDFILE" "$SOCKET"
+}
 
-case "${HOSTPATH}" in
+case "$HOSTPATH" in
     --stop)
         if [ -f "$PIDFILE" ]; then
-            kill "$(cat "$PIDFILE")" 2>/dev/null || true
-            rm -f "$PIDFILE" "$SOCKET"
+            stop_share
             echo "Stopped virtiofs share for VM $VMID"
         else
+            rm -f -- "$SOCKET"
             echo "No active share for VM $VMID"
         fi
         ;;
     --status)
-        if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-            echo "Active: virtiofsd running (PID $(cat "$PIDFILE"))"
+        ACTIVE=0
+        if [ -f "$PIDFILE" ]; then
+            read -r PID STARTTIME < "$PIDFILE" || true
+            if [[ ${PID:-} =~ ^[0-9]+$ ]] && [[ ${STARTTIME:-} =~ ^[0-9]+$ ]] &&
+               [ "$(proc_starttime "$PID" 2>/dev/null || true)" = "$STARTTIME" ] &&
+               pve_microvm_verify_pid_cmdline "$PID" virtiofsd &&
+               pve_microvm_verify_pid_cmdline "$PID" "$SOCKET"; then
+                ACTIVE=1
+            fi
+        fi
+        if [ "$ACTIVE" -eq 1 ]; then
+            echo "Active: virtiofsd running (PID $PID)"
             echo "Socket: $SOCKET"
         else
             echo "Inactive"
         fi
         ;;
-    "")
-        usage
-        ;;
     *)
-        [ -d "$HOSTPATH" ] || { echo "ERROR: $HOSTPATH is not a directory"; exit 1; }
-        command -v virtiofsd >/dev/null 2>&1 || { echo "ERROR: virtiofsd not installed"; exit 1; }
-
-        # Stop any existing share
-        if [ -f "$PIDFILE" ]; then
-            kill "$(cat "$PIDFILE")" 2>/dev/null || true
-            rm -f "$PIDFILE" "$SOCKET"
-        fi
-
-        echo "Starting virtiofs share:"
-        echo "  VM:   $VMID"
-        echo "  Path: $HOSTPATH"
-        echo "  Socket: $SOCKET"
-
-        # Start virtiofsd
-        virtiofsd \
-            --socket-path="$SOCKET" \
-            --shared-dir="$HOSTPATH" \
-            --sandbox=chroot \
-            --log-level=warn &
+        [ -d "$HOSTPATH" ] || { echo "ERROR: $HOSTPATH is not a directory" >&2; exit 1; }
+        VM_STATUS=$(qm status "$VMID") || { echo "ERROR: cannot inspect VM $VMID" >&2; exit 1; }
+        [ "$VM_STATUS" = "status: stopped" ] || {
+            echo "ERROR: VM $VMID must exist and be stopped" >&2; exit 1;
+        }
+        VIRTIOFSD=$(command -v virtiofsd 2>/dev/null || true)
+        if [ -z "$VIRTIOFSD" ] && [ -x /usr/libexec/virtiofsd ]; then VIRTIOFSD=/usr/libexec/virtiofsd; fi
+        if [ -z "$VIRTIOFSD" ] && [ -x /usr/lib/qemu/virtiofsd ]; then VIRTIOFSD=/usr/lib/qemu/virtiofsd; fi
+        [ -n "$VIRTIOFSD" ] || { echo "ERROR: virtiofsd not installed" >&2; exit 1; }
+        stop_share
+        rm -f -- "$SOCKET"
+        echo "Starting virtiofs share for VM $VMID: $HOSTPATH"
+        "$VIRTIOFSD" --socket-path="$SOCKET" --shared-dir="$HOSTPATH" --sandbox=chroot --log-level=warn \
+            </dev/null >/dev/null 2>&1 9>&- &
         VFSD_PID=$!
-        echo "$VFSD_PID" > "$PIDFILE"
-
-        sleep 0.5
-        if kill -0 "$VFSD_PID" 2>/dev/null; then
+        VFSD_START=$(proc_starttime "$VFSD_PID") || {
+            kill "$VFSD_PID" 2>/dev/null || true
+            echo "ERROR: cannot identify virtiofsd process" >&2
+            exit 1
+        }
+        printf '%s %s\n' "$VFSD_PID" "$VFSD_START" > "$PIDFILE"
+        READY=0
+        for ((i = 0; i < 50; i++)); do
+            if [ -S "$SOCKET" ] && kill -0 "$VFSD_PID" 2>/dev/null; then READY=1; break; fi
+            kill -0 "$VFSD_PID" 2>/dev/null || break
+            sleep 0.1
+        done
+        if [ "$READY" -eq 1 ]; then
             echo "virtiofsd started (PID $VFSD_PID)"
-            echo ""
-            echo "Now start the VM. Inside the guest:"
-            echo "  mkdir -p /mnt/shared"
-            echo "  mount -t virtiofs shared /mnt/shared"
+            echo "Guest: mount -t virtiofs shared /mnt/shared"
         else
-            echo "ERROR: virtiofsd failed to start"
-            rm -f "$PIDFILE" "$SOCKET"
+            rm -f -- "$PIDFILE" "$SOCKET"
+            echo "ERROR: virtiofsd did not become ready" >&2
             exit 1
         fi
         ;;

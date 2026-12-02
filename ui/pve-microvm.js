@@ -26,7 +26,7 @@
     function isMicrovmConfig(conf) {
         if (!conf) return false;
         var machine = conf.machine || (conf.data && conf.data.machine) || '';
-        return String(machine).indexOf('microvm') >= 0;
+        return /^microvm(?:$|,)/.test(String(machine));
     }
 
     function hasMicrovmTag(record) {
@@ -45,15 +45,13 @@
     // Fields that microvm doesn't support
     var HIDDEN_FIELDS = ['bios', 'efidisk0', 'tpmstate0', 'tablet', 'audio0'];
     var HIDDEN_HW_KEYS = [
-        'bios', 'efidisk0', 'tpmstate0', 'tablet', 'audio0',
-        'usb0', 'usb1', 'usb2', 'usb3', 'usb4',
-        'hostpci0', 'hostpci1', 'hostpci2', 'hostpci3',
+        'bios', 'tablet',
     ];
-    // Config tabs to hide for microvm
-    var HIDDEN_TAB_XTYPES = [
-        'pveFirewallRules',    // microvm uses bridge-level firewall
-        'pveFirewallOptions',
-    ];
+
+    function isHiddenHardwareKey(key) {
+        return HIDDEN_HW_KEYS.indexOf(key) >= 0 ||
+            /^(?:efidisk|tpmstate|rng|audio|parallel|usb|hostpci)\d+$/.test(key);
+    }
 
     // ── Wait for PVE framework ──────────────────────────────────────
 
@@ -187,7 +185,7 @@
                     if (!machineRec) return;
 
                     var machineVal = machineRec.get('value') || '';
-                    if (machineVal.indexOf('microvm') < 0) return;
+                    if (!isMicrovmConfig({ machine: machineVal })) return;
 
                     view.isMicrovm = true;
 
@@ -198,11 +196,7 @@
                         store.each(function (rec) {
                             var key = rec.get('key');
                             if (!key) return;
-                            var hide = false;
-                            for (var i = 0; i < HIDDEN_HW_KEYS.length; i++) {
-                                if (key === HIDDEN_HW_KEYS[i]) { hide = true; break; }
-                            }
-                            if (key.match(/^usb\d+$/) || key.match(/^hostpci\d+$/)) hide = true;
+                            var hide = isHiddenHardwareKey(key);
                             if (hide) {
                                 var rowNode = gridView.getNode(rec);
                                 if (rowNode) rowNode.style.display = 'none';
@@ -403,22 +397,33 @@
                     var store = options.getStore();
                     if (!store) return;
 
-                    store.on('load', function () {
-                        // Check if microvm
-                        var machineRec = store.findRecord('key', 'machine');
-                        if (!machineRec) return;
-                        var machineVal = machineRec.get('value') || '';
-                        if (machineVal.indexOf('microvm') < 0) return;
-
-                        // Grey out unsupported options
-                        var unsupported = ['bios', 'tablet', 'hotplug'];
-                        store.each(function (rec) {
-                            var key = rec.get('key');
-                            if (unsupported.indexOf(key) >= 0) {
-                                rec.set('value', rec.get('value') + ' (n/a for microvm)');
-                            }
+                    var wrapValueRenderer = function () {
+                        var columns = options.getColumnManager && options.getColumnManager().getColumns ?
+                            options.getColumnManager().getColumns() : (options.columns || []);
+                        columns.forEach(function (col) {
+                            if (col._microvmRendererWrapped || (col.dataIndex !== 'value' && col.dataIndex !== 'valueText')) return;
+                            var origRenderer = col.renderer;
+                            col.renderer = function (value, metaData, record) {
+                                var rendered = origRenderer ?
+                                    origRenderer.apply(this, arguments) : String(value === undefined || value === null ? '' : value);
+                                if (options._isMicrovm && ['bios', 'tablet', 'hotplug'].indexOf(record.get('key')) >= 0 &&
+                                    value !== undefined && value !== null) {
+                                    return rendered + ' (n/a for microvm)';
+                                }
+                                return rendered;
+                            };
+                            col._microvmRendererWrapped = true;
                         });
-                    });
+                    };
+                    var evaluateMicrovm = function () {
+                        var machineRec = store.findRecord('key', 'machine');
+                        var machineVal = machineRec ? machineRec.get('value') : '';
+                        options._isMicrovm = isMicrovmConfig({ machine: machineVal });
+                        wrapValueRenderer();
+                    };
+                    wrapValueRenderer();
+                    if (store.getCount() > 0) evaluateMicrovm();
+                    store.on('load', evaluateMicrovm);
                 });
             };
         }
@@ -442,20 +447,14 @@
                         text: '⚡ Serial Console',
                         iconCls: 'fa fa-terminal',
                         handler: function () {
-                            var url = '/nodes/' + info.node + '/qemu/' + info.vmid + '/termproxy';
-                            PVE.Utils.openDefaultConsoleWindow({
-                                vmid: info.vmid,
-                                nodename: info.node,
-                                vmname: info.name,
-                                type: 'kvm',
-                                xtermjs: true,
-                            }, 'html5', url);
+                            PVE.Utils.openConsoleWindow('xtermjs', 'kvm', info.vmid, info.node, info.name);
                         },
                     });
                 }
 
                 // One-click clone for templates
-                if (info.template) {
+                var caps = Ext.state.Manager.get('GuiCap') || {};
+                if (info.template && (!caps.vms || caps.vms['VM.Clone'])) {
                     menu.add({
                         text: '⚡ Clone microvm',
                         iconCls: 'fa fa-bolt',
@@ -464,7 +463,7 @@
                                 nodename: info.node,
                                 vmid: info.vmid,
                                 isTemplate: true,
-                                type: 'qemu',
+                                guestType: 'qemu',
                             });
                             win.show();
                         },
@@ -473,46 +472,37 @@
             };
         }
 
-        // ── 10. Resource tree: right-click clone for templates ──────
+        // ── 10. Template menu: preserve native PVE actions ─────────
 
-        if (Ext.ClassManager.get('PVE.tree.ResourceTree')) {
-            var origTreeInit = PVE.tree.ResourceTree.prototype.initComponent;
-            PVE.tree.ResourceTree.prototype.initComponent = function () {
-                origTreeInit.call(this);
-                var tree = this;
+        if (Ext.ClassManager.get('PVE.menu.TemplateMenu')) {
+            var origTemplateMenuInit = PVE.menu.TemplateMenu.prototype.initComponent;
+            PVE.menu.TemplateMenu.prototype.initComponent = function () {
+                origTemplateMenuInit.call(this);
+                var menu = this;
+                var info = menu.pveSelNode && menu.pveSelNode.data;
+                if (!info || info.type !== 'qemu' || !info.template || !hasMicrovmTag(info)) return;
+                var caps = Ext.state.Manager.get('GuiCap') || {};
+                if (caps.vms && !caps.vms['VM.Clone']) return;
 
-                tree.on('itemcontextmenu', function (treeView, record, item, index, e) {
-                    if (!record || record.data.type !== 'qemu') return;
-                    if (!hasMicrovmTag(record.data)) return;
-                    if (!record.data.template) return;
-
-                    e.stopEvent();
-
-                    var vmid = record.data.vmid;
-                    var node = record.data.node;
-
-                    var menu = Ext.create('Ext.menu.Menu', {
-                        items: [{
-                            text: '⚡ Clone microvm',
-                            iconCls: 'fa fa-bolt',
-                            handler: function () {
-                                var win = Ext.create('PVE.window.Clone', {
-                                    nodename: node,
-                                    vmid: vmid,
-                                    isTemplate: true,
-                                    type: 'qemu',
-                                });
-                                win.show();
-                            },
-                        }, {
-                            text: 'Open Template',
-                            iconCls: 'fa fa-cog',
-                            handler: function () {
-                                tree.selectById('qemu/' + vmid);
-                            },
-                        }],
-                    });
-                    menu.showAt(e.getXY());
+                var found = false;
+                menu.items.each(function (item) {
+                    if (item && item.itemId === 'clone-microvm') found = true;
+                });
+                if (found) return;
+                menu.add({ xtype: 'menuseparator' });
+                menu.add({
+                    text: '⚡ Clone microvm',
+                    itemId: 'clone-microvm',
+                    iconCls: 'fa fa-bolt',
+                    handler: function () {
+                        var win = Ext.create('PVE.window.Clone', {
+                            nodename: info.node,
+                            vmid: info.vmid,
+                            isTemplate: true,
+                            guestType: 'qemu',
+                        });
+                        win.show();
+                    },
                 });
             };
         }
@@ -598,6 +588,10 @@
             ['full', 'Full (SSH + agent + Docker)'],
         ];
 
+        function shellQuote(value) {
+            return "'" + String(value).replace(/'/g, "'\\''") + "'";
+        }
+
         function openMicrovmDialog(nodename) {
             // Get next VMID
             Proxmox.Utils.API2Request({
@@ -620,7 +614,9 @@
                 if (trees && trees.length > 0) {
                     var sel = trees[0].getSelection();
                     if (sel && sel.length > 0) {
-                        nodename = sel[0].data.node || sel[0].data.text;
+                        var selectedId = String(sel[0].data.id || '');
+                        nodename = sel[0].data.node ||
+                            (sel[0].data.type === 'node' ? selectedId.replace(/^node\//, '') : '');
                     }
                 }
             }
@@ -652,6 +648,7 @@
                         value: defaultVmid,
                         minValue: 100,
                         maxValue: 999999999,
+                        allowDecimals: false,
                         allowBlank: false,
                     },
                     {
@@ -670,6 +667,8 @@
                         queryMode: 'local',
                         editable: true,
                         forceSelection: false,
+                        regex: /^[A-Za-z0-9][A-Za-z0-9._\/:@-]*$/,
+                        regexText: 'Invalid OCI image reference',
                         value: 'debian:trixie-slim',
                         emptyText: 'e.g. alpine:3.21 or myregistry.io/myimage:tag',
                         allowBlank: false,
@@ -691,6 +690,7 @@
                         minValue: 64,
                         maxValue: 65536,
                         step: 64,
+                        allowDecimals: false,
                         allowBlank: false,
                     },
                     {
@@ -698,6 +698,8 @@
                         name: 'disksize',
                         fieldLabel: 'Disk Size',
                         value: '2G',
+                        regex: /^[1-9][0-9]*[KMGT]?$/,
+                        regexText: 'Use a size such as 2G, 512M, or 1000',
                         emptyText: 'e.g. 1G, 2G, 512M',
                         allowBlank: false,
                     },
@@ -718,6 +720,7 @@
                         value: 1,
                         minValue: 1,
                         maxValue: 128,
+                        allowDecimals: false,
                         allowBlank: false,
                     },
                 ],
@@ -742,57 +745,76 @@
                             var profile = values.profile;
                             var cores = values.cores;
 
-                            if (!node || !vmid || !image) {
-                                Ext.Msg.alert('Error', 'Please fill in all required fields.');
+                            var valid = /^[A-Za-z0-9_-]+$/.test(String(node || '')) &&
+                                /^[1-9][0-9]{2,8}$/.test(String(vmid || '')) && Number(vmid) <= 999999999 &&
+                                /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$/.test(String(name || '')) &&
+                                /^[A-Za-z0-9][A-Za-z0-9._\/:@-]*$/.test(String(image || '')) &&
+                                /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(storage || '')) &&
+                                /^[1-9][0-9]*$/.test(String(memory || '')) && Number(memory) >= 64 && Number(memory) <= 65536 &&
+                                /^[1-9][0-9]*[KMGT]?$/.test(String(disksize || '')) &&
+                                ['minimal', 'standard', 'full'].indexOf(profile) >= 0 &&
+                                /^[1-9][0-9]*$/.test(String(cores || '')) && Number(cores) >= 1 && Number(cores) <= 128;
+                            if (!valid) {
+                                Ext.Msg.alert('Invalid input', 'One or more fields contain invalid values.');
                                 return;
                             }
 
-                            // Build the template command
+                            // Build the template command from shell-quoted values.
                             var cmd = 'pve-microvm-template' +
-                                ' --image ' + image +
-                                ' --vmid ' + vmid +
-                                ' --name ' + name +
-                                ' --storage ' + storage +
-                                ' --memory ' + memory +
-                                ' --disk-size ' + disksize +
-                                ' --profile ' + profile +
-                                ' --cores ' + cores;
+                                ' --image ' + shellQuote(image) +
+                                ' --vmid ' + shellQuote(vmid) +
+                                ' --name ' + shellQuote(name) +
+                                ' --storage ' + shellQuote(storage) +
+                                ' --memory ' + shellQuote(memory) +
+                                ' --disk-size ' + shellQuote(disksize) +
+                                ' --profile ' + shellQuote(profile) +
+                                ' --cores ' + shellQuote(cores);
 
-                            // Open the window during the click to avoid popup blocking.
-                            // Do not launch the shell until PVE confirms the ID is free.
-                            var terminal = window.open('about:blank', '_blank',
-                                'toolbar=no,location=no,status=no,menubar=no,resizable=yes,width=800,height=500');
                             createButton.setDisabled(true);
                             Proxmox.Utils.API2Request({
                                 url: '/cluster/nextid',
                                 method: 'GET',
                                 params: { vmid: vmid },
                                 success: function () {
-                                    if (win.destroyed) {
-                                        if (terminal && !terminal.closed) terminal.close();
-                                        return;
-                                    }
+                                    if (win.destroyed) return;
                                     win.close();
-                                    var url = Ext.Object.toQueryString({
-                                        console: 'shell',
-                                        xtermjs: 1,
-                                        node: node,
-                                        cmd: cmd,
-                                    });
-                                    if (terminal && !terminal.closed) {
-                                        terminal.location.href = new URL('?' + url, window.location.href).href;
+                                    var caps = Ext.state.Manager.get('GuiCap') || {};
+                                    var handoffButtons = [{
+                                        text: 'Copy Command',
+                                        iconCls: 'fa fa-copy',
+                                        handler: function () {
+                                            if (navigator.clipboard && navigator.clipboard.writeText) {
+                                                navigator.clipboard.writeText(cmd);
+                                            }
+                                        },
+                                    }];
+                                    if (caps.nodes && caps.nodes['Sys.Console']) {
+                                        handoffButtons.push({
+                                            text: 'Open Node Shell',
+                                            iconCls: 'fa fa-terminal',
+                                            handler: function () {
+                                                PVE.Utils.openConsoleWindow('xtermjs', 'shell', undefined, node);
+                                            },
+                                        });
                                     }
-                                    Ext.Msg.show({
-                                        title: '\u26a1 Creating \u00b5VM ' + vmid,
-                                        msg: '<p>If the terminal does not open, run this on the node:</p>' +
-                                             '<pre style="background:#1a1a2e;color:#e0e0e0;padding:10px;border-radius:4px;margin-top:8px;' +
-                                             'font-size:12px;overflow-x:auto;white-space:pre-wrap">' + Ext.htmlEncode(cmd) + '</pre>',
-                                        buttons: Ext.Msg.OK,
-                                        icon: Ext.Msg.INFO,
+                                    handoffButtons.push({ text: 'Close', handler: function () { handoff.close(); } });
+                                    var handoff = Ext.create('Ext.window.Window', {
+                                        title: '\u26a1 Create \u00b5VM ' + vmid,
+                                        width: 720,
+                                        modal: true,
+                                        bodyPadding: 15,
+                                        items: [{
+                                            xtype: 'displayfield',
+                                            fieldLabel: 'Run this command on node ' + node,
+                                            value: '<pre style="background:#1a1a2e;color:#e0e0e0;padding:10px;border-radius:4px;' +
+                                                   'font-size:12px;overflow-x:auto;white-space:pre-wrap">' +
+                                                   Ext.htmlEncode(cmd) + '</pre>',
+                                        }],
+                                        buttons: handoffButtons,
                                     });
+                                    handoff.show();
                                 },
                                 failure: function () {
-                                    if (terminal && !terminal.closed) terminal.close();
                                     if (win.destroyed) return;
                                     createButton.setDisabled(false);
                                     Ext.Msg.alert('VM ID unavailable',

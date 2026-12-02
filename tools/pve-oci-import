@@ -11,7 +11,9 @@ set -euo pipefail
 # Source-tree and installed tools share the same explicit host mapping.
 ENV_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pve-microvm-env.sh"
 [ -f "$ENV_HELPER" ] || ENV_HELPER=/usr/share/pve-microvm/pve-microvm-env.sh
+# shellcheck source=tools/pve-microvm-env.sh
 source "$ENV_HELPER"
+source "${ENV_HELPER%/*}/lib/vm-safety.sh"
 pve_microvm_env oci-import
 
 
@@ -35,7 +37,8 @@ Options:
   --size SIZE       Disk size (default: $DEFAULT_SIZE)
   --kernel PATH     Path to microvm kernel (default: $DEFAULT_KERNEL)
   --init CMD        Override init command (default: auto-detect from image)
-  --configure       Also configure the VM with qm (creates if needed)
+  --configure       Configure VM microvm settings
+  --replace-root    Replace an existing scsi0 disk explicitly
   --help            Show this help
 
 Examples:
@@ -56,24 +59,40 @@ die() { echo "[$PROG] ERROR: $*" >&2; exit 1; }
 
 # Parse arguments
 IMAGE="" VMID="" STORAGE="$DEFAULT_STORAGE" SIZE="$DEFAULT_SIZE"
-KERNEL="$DEFAULT_KERNEL" INIT="" CONFIGURE=0
+KERNEL="$DEFAULT_KERNEL" INIT="" CONFIGURE=0 REPLACE_ROOT=0
+
+require_arg() {
+    [[ -n ${2:-} && $2 != --* ]] || die "$1 requires a value"
+}
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --image)     IMAGE="$2"; shift 2 ;;
-        --vmid)      VMID="$2"; shift 2 ;;
-        --storage)   STORAGE="$2"; shift 2 ;;
-        --size)      SIZE="$2"; shift 2 ;;
-        --kernel)    KERNEL="$2"; shift 2 ;;
-        --init)      INIT="$2"; shift 2 ;;
+        --image)     require_arg "$@"; IMAGE="$2"; shift 2 ;;
+        --vmid)      require_arg "$@"; VMID="$2"; shift 2 ;;
+        --storage)   require_arg "$@"; STORAGE="$2"; shift 2 ;;
+        --size)      require_arg "$@"; SIZE="$2"; shift 2 ;;
+        --kernel)    require_arg "$@"; KERNEL="$2"; shift 2 ;;
+        --init)      require_arg "$@"; INIT="$2"; shift 2 ;;
         --configure) CONFIGURE=1; shift ;;
+        --replace-root) REPLACE_ROOT=1; shift ;;
         --help|-h)   usage 0 ;;
         *)           die "unknown argument: $1" ;;
     esac
 done
 
 [[ -n "$IMAGE" ]] || die "missing --image"
-[[ -n "$VMID" ]]  || die "missing --vmid"
+pve_microvm_validate_vmid "$VMID" || die "--vmid must be a canonical PVE VM ID"
+[[ "$SIZE" =~ ^[1-9][0-9]*[KMGT]?$ ]] || die "--size must be a positive size such as 512M or 2G"
+[[ ! "$KERNEL" =~ [[:space:]\"\'] ]] || die "--kernel must not contain whitespace or quotes"
+[[ ! "$INIT" =~ [[:space:]\"\'] ]] || die "--init must not contain whitespace or quotes"
+pve_microvm_validate_storage "$STORAGE" || die "storage '$STORAGE' cannot accept VM disks"
+vm_status=$(qm status "$VMID") || die "cannot inspect VM $VMID"
+[ "$vm_status" = "status: stopped" ] || die "VM $VMID must exist and be stopped"
+CURRENT_CONFIG=$(qm config "$VMID" --current 1) || die "cannot inspect current config for VM $VMID"
+grep -Eq '^template:[[:space:]]*1$' <<< "$CURRENT_CONFIG" && die "cannot import into template VM $VMID"
+if grep -Eq '^scsi0:' <<< "$CURRENT_CONFIG" && [ "$REPLACE_ROOT" -ne 1 ]; then
+    die "VM $VMID already has scsi0; use --replace-root to replace it"
+fi
 
 # Validate tools
 for tool in skopeo umoci qemu-img mkfs.ext4; do
@@ -82,7 +101,7 @@ done
 
 # Workspace
 WORKDIR=$(mktemp -d "$PVE_MICROVM_RUN_DIR/import.XXXXXX")
-trap 'rm -rf "$WORKDIR"' EXIT
+trap 'pve_microvm_cleanup_workdir "$WORKDIR"' EXIT
 
 OCI_DIR="$WORKDIR/oci"
 BUNDLE_DIR="$WORKDIR/bundle"
@@ -105,10 +124,11 @@ umoci unpack --image "$OCI_DIR:latest" "$BUNDLE_DIR"
 # Step 3: Prepare rootfs for boot
 log "preparing rootfs for microvm boot"
 
-# Ensure essential directories exist
-for dir in proc sys dev dev/pts run tmp var/run etc sbin; do
-    mkdir -p "$ROOTFS_DIR/$dir"
-done
+pve_microvm_prepare_rootfs_dirs "$ROOTFS_DIR" \
+    proc sys dev dev/pts run tmp var var/run etc etc/systemd \
+    etc/systemd/system etc/systemd/system/getty.target.wants \
+    sbin usr usr/bin usr/local usr/local/bin \
+    || die "unsafe rootfs paths in OCI image"
 
 # Install our microvm-init if image has no working init
 MICROVM_INIT="/usr/share/pve-microvm/microvm-init"
@@ -116,7 +136,7 @@ MICROVM_INIT="/usr/share/pve-microvm/microvm-init"
 if [ -d "$ROOTFS_DIR/lib/systemd/system" ] && [ -f "$ROOTFS_DIR/lib/systemd/systemd" ]; then
     # Has real systemd — configure serial getty
     log "systemd detected — configuring for serial console"
-    mkdir -p "$ROOTFS_DIR/etc/systemd/system/getty.target.wants"
+    pve_microvm_assert_rootfs_file_target "$ROOTFS_DIR" etc/systemd/system/getty.target.wants/serial-getty@ttyS0.service || exit 1
     ln -sf /lib/systemd/system/serial-getty@.service \
         "$ROOTFS_DIR/etc/systemd/system/getty.target.wants/serial-getty@ttyS0.service" 2>/dev/null || true
     sed -i 's|^root:[^:]*:|root::|' "$ROOTFS_DIR/etc/shadow" 2>/dev/null || true
@@ -125,6 +145,7 @@ elif [ -f "$ROOTFS_DIR/bin/busybox" ]; then
     # Alpine-style: busybox init + inittab
     log "busybox detected — configuring inittab for ttyS0"
     [ -f "$ROOTFS_DIR/sbin/init" ] || ln -sf ../bin/busybox "$ROOTFS_DIR/sbin/init"
+    pve_microvm_assert_rootfs_file_target "$ROOTFS_DIR" etc/inittab || exit 1
     cat > "$ROOTFS_DIR/etc/inittab" <<'INITTAB'
 ::sysinit:/bin/mount -t proc proc /proc
 ::sysinit:/bin/mount -t sysfs sys /sys
@@ -140,6 +161,10 @@ else
     # Minimal image (e.g., debian:trixie-slim) — install our init
     log "no init found — installing microvm-init"
     if [ -f "$MICROVM_INIT" ]; then
+        pve_microvm_prepare_rootfs_dirs "$ROOTFS_DIR" sbin || exit 1
+        if [ -L "$ROOTFS_DIR/sbin/init" ]; then rm -f "$ROOTFS_DIR/sbin/init"; fi
+        pve_microvm_assert_rootfs_file_target "$ROOTFS_DIR" sbin/microvm-init || exit 1
+        pve_microvm_assert_rootfs_file_target "$ROOTFS_DIR" sbin/init || exit 1
         install -m 755 "$MICROVM_INIT" "$ROOTFS_DIR/sbin/microvm-init"
         ln -sf microvm-init "$ROOTFS_DIR/sbin/init"
     else
@@ -153,13 +178,10 @@ if [ -f "$ROOTFS_DIR/etc/shadow" ]; then
 fi
 
 # DNS defaults
-[ -f "$ROOTFS_DIR/etc/resolv.conf" ] || echo "nameserver 1.1.1.1" > "$ROOTFS_DIR/etc/resolv.conf"
+pve_microvm_ensure_resolv_conf "$ROOTFS_DIR"
 
 # Step 4: Create disk image from rootfs
 log "creating disk image ($SIZE)"
-
-# Calculate size in bytes for dd
-SIZE_BYTES=$(numfmt --from=iec "$SIZE" 2>/dev/null || echo "2147483648")
 
 # Create raw image
 truncate -s "$SIZE" "$RAW_IMAGE"
@@ -173,13 +195,11 @@ log "disk image created: ${DISK_SIZE_MB}MB (qcow2)"
 
 # Step 5: Import into PVE storage
 log "importing disk to PVE storage: $STORAGE (vmid=$VMID)"
-if ! IMPORT_OUTPUT=$(qm importdisk "$VMID" "$QCOW2_IMAGE" "$STORAGE" --format qcow2 2>&1); then
-    echo "$IMPORT_OUTPUT" >&2
-    die "failed to import disk — does VM $VMID exist? Try: qm create $VMID --machine microvm --memory 256"
-fi
-IMPORT_VOLID=$(echo "$IMPORT_OUTPUT" | grep -oP "successfully imported disk '\K[^']+" || echo "$STORAGE:vm-${VMID}-disk-0")
+IMPORT_VOLID=$(pve_microvm_import_disk "$VMID" "$STORAGE" "$QCOW2_IMAGE" --format qcow2) \
+    || die "failed to import disk — does VM $VMID exist? Try: qm create $VMID --machine microvm --memory 256"
 log "imported: $IMPORT_VOLID"
-qm set "$VMID" --scsi0 "$IMPORT_VOLID" || die "failed to attach imported disk $IMPORT_VOLID"
+pve_microvm_attach_disk "$VMID" scsi0 "$IMPORT_VOLID" \
+    || die "failed to attach imported disk $IMPORT_VOLID"
 
 # Step 6: Optionally configure the VM
 if [ "$CONFIGURE" -eq 1 ]; then
@@ -200,16 +220,25 @@ if [ "$CONFIGURE" -eq 1 ]; then
     fi
 
     KERNEL_ARGS="console=ttyS0 root=/dev/vda rw init=$INIT_PATH panic=1 quiet"
+    DIRECT_ARGS="-kernel $KERNEL"
+    if [ "$KERNEL" = "/usr/share/pve-microvm/vmlinuz" ] && [ -f /usr/share/pve-microvm/initrd ]; then
+        DIRECT_ARGS="$DIRECT_ARGS -initrd /usr/share/pve-microvm/initrd"
+    fi
 
     qm set "$VMID" \
         --machine microvm \
         --serial0 socket \
         --vga serial0 \
-        --args "-kernel $KERNEL -append \"$KERNEL_ARGS\"" \
-        2>/dev/null || log "warning: could not set VM args (configure manually)"
+        --args "$DIRECT_ARGS -append \"$KERNEL_ARGS\"" \
+        || die "failed to configure VM $VMID"
 
-    # Remove options that microvm doesn't support (auto-set by qm create)
-    qm set "$VMID" --delete vmgenid --delete smbios1 2>/dev/null || true
+    delete_options=()
+    grep -Eq '^vmgenid:' <<< "$CURRENT_CONFIG" && delete_options+=(vmgenid)
+    grep -Eq '^smbios1:' <<< "$CURRENT_CONFIG" && delete_options+=(smbios1)
+    if [ ${#delete_options[@]} -gt 0 ]; then
+        delete_joined=$(IFS=,; echo "${delete_options[*]}")
+        qm set "$VMID" --delete "$delete_joined" || die "failed to remove unsupported VM settings"
+    fi
 
     log "VM $VMID configured. Start with: qm start $VMID"
     log "Connect with: qm terminal $VMID"

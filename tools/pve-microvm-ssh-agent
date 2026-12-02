@@ -1,76 +1,332 @@
 #!/bin/bash
-# pve-microvm-ssh-agent — forward host SSH agent into a microvm guest via vsock
-#
-# Usage:
-#   pve-microvm-ssh-agent <vmid>       # start forwarding
-#   pve-microvm-ssh-agent <vmid> --stop
-#
-# Host side: binds to vsock CID of the guest on port 2222
-# Guest side: connect with socat or ssh-agent-vsock
-#
-# Inside the guest:
-#   export SSH_AUTH_SOCK=/tmp/ssh-agent.sock
-#   socat UNIX-LISTEN:$SSH_AUTH_SOCK,fork VSOCK-CONNECT:2:2222 &
-#   ssh-add -l    # lists host keys
-#   git clone git@github.com:...  # uses host keys
-#
-# Requires: socat on both host and guest, SSH_AUTH_SOCK set on host
+# pve-microvm-ssh-agent — VM-bound SSH-agent relay over AF_VSOCK
 
 set -euo pipefail
 
+ENV_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pve-microvm-env.sh"
+[ -f "$ENV_HELPER" ] || ENV_HELPER=/usr/share/pve-microvm/pve-microvm-env.sh
+# shellcheck source=tools/pve-microvm-env.sh
+source "$ENV_HELPER"
+source "${ENV_HELPER%/*}/lib/vm-safety.sh"
+
 PROG=$(basename "$0")
-VMID="${1:-}"
-ACTION="${2:-start}"
+RUNTIME_DIR="${PVE_MICROVM_RUNTIME_DIR:-/var/run/pve-microvm}"
+QEMU_RUN_DIR="${PVE_MICROVM_QEMU_RUN_DIR:-/var/run/qemu-server}"
 VSOCK_PORT=2222
-PIDFILE="/var/run/pve-microvm/${VMID}-ssh-agent.pid"
+ACTION=start
+VMID=${1:-}
+usage() {
+    cat <<EOF
+Usage: $PROG <vmid> [--port PORT]
+       $PROG <vmid> --stop
+EOF
+    exit "${1:-0}"
+}
+[[ -n ${VMID:-} ]] || usage 1
+case "$VMID" in --help|-h) usage 0 ;; esac
+pve_microvm_validate_vmid "$VMID" || exit 1
+shift
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --stop) ACTION=stop; shift ;;
+        --port)
+            [[ -n ${2:-} && $2 != --* ]] || { echo "ERROR: --port requires a value" >&2; exit 1; }
+            VSOCK_PORT=$2; shift 2 ;;
+        --help|-h) usage 0 ;;
+        *) echo "ERROR: unknown argument: $1" >&2; usage 1 ;;
+    esac
+done
+[[ $VSOCK_PORT =~ ^[1-9][0-9]*$ ]] && [ "$VSOCK_PORT" -le 65535 ] || {
+    echo "ERROR: port must be between 1 and 65535" >&2; exit 1;
+}
 
-[ -n "$VMID" ] || { echo "Usage: $PROG <vmid> [--stop]"; exit 1; }
-mkdir -p /var/run/pve-microvm
+pve_microvm_ensure_runtime_dir "$RUNTIME_DIR" || exit 1
+LOCKFILE="$RUNTIME_DIR/.${VMID}-ssh-agent.lock"
+(umask 077; : > "$LOCKFILE")
+chmod 0600 "$LOCKFILE"
+exec 9>"$LOCKFILE"
+flock 9
+CID=$((10#$VMID + 1000))
+PIDFILE="$RUNTIME_DIR/${VMID}-ssh-agent.pid"
+MARKER="AF_VSOCK:$CID:$VSOCK_PORT"
 
-case "$ACTION" in
-    --stop)
-        if [ -f "$PIDFILE" ]; then
-            kill "$(cat "$PIDFILE")" 2>/dev/null || true
-            rm -f "$PIDFILE"
-            echo "Stopped SSH agent forwarding for VM $VMID"
-        else
-            echo "No active forwarding for VM $VMID"
+proc_starttime() {
+    local stat_line after_comm
+    local -a fields
+    [[ ${1:-} =~ ^[0-9]+$ ]] && [ -r "/proc/$1/stat" ] || return 1
+    IFS= read -r stat_line < "/proc/$1/stat" || return 1
+    [[ $stat_line == *") "* ]] || return 1
+    after_comm=${stat_line##*) }
+    read -r -a fields <<< "$after_comm"
+    [[ ${fields[19]:-} =~ ^[0-9]+$ ]] || return 1
+    printf '%s\n' "${fields[19]}"
+}
+state_fields() {
+    python3 -S -c 'import json,sys
+try:
+ d=json.load(open(sys.argv[1])); vals=[d["pid"],d["starttime"],d["port"]]
+ if type(vals[0]) is not int or type(vals[1]) is not str or type(vals[2]) is not int: raise ValueError
+ print(*vals)
+except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError): sys.exit(1)' "$1"
+}
+
+stop_forwarder() {
+    local pid start port current
+    [ -f "$PIDFILE" ] || return 0
+    if ! read -r pid start port < <(state_fields "$PIDFILE"); then
+        rm -f -- "$PIDFILE"
+        return 0
+    fi
+    if kill -0 "$pid" 2>/dev/null && current=$(proc_starttime "$pid") && [ "$current" = "$start" ]; then
+        kill -TERM "$pid" 2>/dev/null || true
+        for ((i = 0; i < 50; i++)); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.1
+        done
+        if kill -0 "$pid" 2>/dev/null; then
+            echo "ERROR: SSH agent relay PID $pid did not exit" >&2
+            return 1
         fi
-        ;;
-    *)
-        [ -n "${SSH_AUTH_SOCK:-}" ] || { echo "ERROR: SSH_AUTH_SOCK not set"; exit 1; }
-        command -v socat >/dev/null 2>&1 || { echo "ERROR: socat not installed"; exit 1; }
+    fi
+    : "$port"
+    rm -f -- "$PIDFILE"
+}
 
-        # CID = vmid + 1000 (must match MicroVM.pm)
-        CID=$((VMID + 1000))
+if [ "$ACTION" = stop ]; then
+    stop_forwarder
+    echo "Stopped SSH agent forwarding for VM $VMID"
+    exit 0
+fi
 
-        # Stop any existing
-        [ -f "$PIDFILE" ] && { kill "$(cat "$PIDFILE")" 2>/dev/null || true; rm -f "$PIDFILE"; }
+[ -S "${SSH_AUTH_SOCK:-}" ] || { echo "ERROR: SSH_AUTH_SOCK is not a socket" >&2; exit 1; }
+QM_CONFIG=$(qm config "$VMID" --current 1) || { echo "ERROR: cannot inspect VM $VMID" >&2; exit 1; }
+grep -Eq '^machine:[[:space:]]*microvm($|,)' <<< "$QM_CONFIG" || {
+    echo "ERROR: VM $VMID is not a microvm" >&2; exit 1;
+}
+QEMU_PIDFILE="$QEMU_RUN_DIR/${VMID}.pid"
+[ -r "$QEMU_PIDFILE" ] || { echo "ERROR: VM $VMID is not running" >&2; exit 1; }
+read -r QEMU_PID < "$QEMU_PIDFILE" || true
+[[ ${QEMU_PID:-} =~ ^[0-9]+$ ]] || { echo "ERROR: invalid QEMU PID for VM $VMID" >&2; exit 1; }
+QEMU_STARTTIME=$(proc_starttime "$QEMU_PID") || { echo "ERROR: QEMU process for VM $VMID is not live" >&2; exit 1; }
+python3 -S - "$QEMU_PID" "$VMID" <<'PY' || { echo "ERROR: QEMU process identity does not match VM $VMID" >&2; exit 1; }
+import sys
+try:
+    args = open(f"/proc/{sys.argv[1]}/cmdline", "rb").read().split(b"\0")
+    expected = sys.argv[2].encode()
+    if not any(args[i] == b"-id" and i + 1 < len(args) and args[i + 1] == expected for i in range(len(args))):
+        sys.exit(1)
+except OSError:
+    sys.exit(1)
+PY
 
-        echo "Starting SSH agent forwarding:"
-        echo "  VM CID: $CID"
-        echo "  Port:   $VSOCK_PORT"
-        echo "  Agent:  $SSH_AUTH_SOCK"
-
-        # Forward: listen on vsock, connect to local SSH agent
-        socat \
-            VSOCK-LISTEN:${VSOCK_PORT},fork \
-            UNIX-CONNECT:${SSH_AUTH_SOCK} &
-        SOCAT_PID=$!
-        echo "$SOCAT_PID" > "$PIDFILE"
-
-        sleep 0.5
-        if kill -0 "$SOCAT_PID" 2>/dev/null; then
-            echo "Forwarding active (PID $SOCAT_PID)"
-            echo ""
-            echo "Inside the guest:"
-            echo "  export SSH_AUTH_SOCK=/tmp/ssh-agent.sock"
-            echo "  socat UNIX-LISTEN:\$SSH_AUTH_SOCK,fork VSOCK-CONNECT:2:${VSOCK_PORT} &"
-            echo "  ssh-add -l"
-        else
-            echo "ERROR: socat failed to start"
-            rm -f "$PIDFILE"
+stop_forwarder
+shopt -s nullglob
+for other_state in "$RUNTIME_DIR"/*-ssh-agent.pid; do
+    [ "$other_state" != "$PIDFILE" ] || continue
+    if read -r other_pid other_start other_port < <(state_fields "$other_state"); then
+        if [ "$other_port" = "$VSOCK_PORT" ] && kill -0 "$other_pid" 2>/dev/null &&
+           [ "$(proc_starttime "$other_pid" 2>/dev/null || true)" = "$other_start" ]; then
+            echo "ERROR: VSOCK port $VSOCK_PORT is already owned by $other_state" >&2
             exit 1
         fi
-        ;;
-esac
+    fi
+done
+shopt -u nullglob
+
+echo "Starting SSH agent forwarding for VM $VMID (CID $CID, port $VSOCK_PORT)"
+python3 -S -c '
+import json, os, selectors, signal, socket, sys, tempfile, time
+
+expected_cid, port, agent_path = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+qemu_pid, qemu_starttime = int(sys.argv[4]), sys.argv[5]
+state_path, vmid = sys.argv[6], int(sys.argv[7])
+agent_identity = (os.stat(agent_path).st_dev, os.stat(agent_path).st_ino)
+selector = selectors.DefaultSelector()
+sessions = {}
+running = True
+listener = None
+
+def proc_starttime(pid):
+    try:
+        text = open(f"/proc/{pid}/stat").read()
+        return text.rsplit(") ", 1)[1].split()[19]
+    except (OSError, IndexError, ValueError):
+        return None
+
+def interests(sock):
+    session = sessions[sock]
+    mask = 0
+    if sock not in session["eof"] and len(session["buffers"][session["peer"][sock]]) < 65536:
+        mask |= selectors.EVENT_READ
+    if session["buffers"][sock]:
+        mask |= selectors.EVENT_WRITE
+    try:
+        if mask:
+            selector.modify(sock, mask, ("stream", sock))
+        else:
+            selector.unregister(sock)
+    except KeyError:
+        if mask:
+            selector.register(sock, mask, ("stream", sock))
+
+def teardown(session):
+    for sock in (session["vsock"], session["unix"]):
+        try: selector.unregister(sock)
+        except Exception: pass
+        try: sock.close()
+        except OSError: pass
+        sessions.pop(sock, None)
+
+def finish_half_close(session, source):
+    peer = session["peer"][source]
+    session["eof"].add(source)
+    if not session["buffers"][peer]:
+        try: peer.shutdown(socket.SHUT_WR)
+        except OSError: pass
+        session["shutdown"].add(peer)
+    try: interests(source)
+    except Exception: pass
+    if all(s in session["eof"] for s in (session["vsock"], session["unix"])) and not any(session["buffers"].values()):
+        teardown(session)
+
+def accept_one():
+    if len({id(s) for s in sessions.values()}) >= 16:
+        try: peer, _ = listener.accept()
+        except OSError: return
+        peer.close(); return
+    try:
+        peer, address = listener.accept()
+    except OSError:
+        return
+    if address[0] != expected_cid:
+        peer.close(); return
+    agent = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    peer.setblocking(False); agent.setblocking(False)
+    try:
+        result = agent.connect_ex(agent_path)
+        if result not in (0, getattr(__import__("errno"), "EISCONN")):
+            raise OSError(result, "agent connect failed")
+    except OSError:
+        peer.close(); agent.close(); return
+    session = {"vsock": peer, "unix": agent, "peer": {peer: agent, agent: peer},
+               "buffers": {peer: bytearray(), agent: bytearray()}, "eof": set(),
+               "shutdown": set(), "last": time.monotonic()}
+    sessions[peer] = session; sessions[agent] = session
+    selector.register(peer, selectors.EVENT_READ, ("stream", peer))
+    selector.register(agent, selectors.EVENT_READ, ("stream", agent))
+
+def stop(_signum=None, _frame=None):
+    global running
+    running = False
+
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
+try:
+    listener = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind((socket.VMADDR_CID_ANY, port))
+    listener.listen(16)
+    listener.setblocking(False)
+    selector.register(listener, selectors.EVENT_READ, ("accept", None))
+    own_start = proc_starttime(os.getpid())
+    state = {"pid": os.getpid(), "starttime": own_start, "vmid": vmid,
+             "cid": expected_cid, "port": port}
+    directory = os.path.dirname(state_path)
+    fd, temporary = tempfile.mkstemp(prefix=".ssh-agent-state.", dir=directory)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            json.dump(state, handle); handle.write("\n")
+            handle.flush(); os.fsync(handle.fileno())
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, state_path)
+    finally:
+        try: os.unlink(temporary)
+        except FileNotFoundError: pass
+    while running:
+        now = time.monotonic()
+        if proc_starttime(qemu_pid) != qemu_starttime:
+            break
+        try:
+            stat_result = os.stat(agent_path)
+            if (stat_result.st_dev, stat_result.st_ino) != agent_identity:
+                break
+        except OSError:
+            break
+        for session in list({id(s): s for s in sessions.values()}.values()):
+            if now - session["last"] >= 60:
+                teardown(session)
+        events = selector.select(1.0)
+        for key, mask in events:
+            if key.data[0] == "accept":
+                accept_one(); continue
+            sock = key.data[1]
+            session = sessions.get(sock)
+            if session is None:
+                continue
+            session["last"] = time.monotonic()
+            if mask & selectors.EVENT_READ:
+                try:
+                    peer = session["peer"][sock]
+                    capacity = 65536 - len(session["buffers"][peer])
+                    data = sock.recv(min(16384, capacity)) if capacity > 0 else None
+                except (BlockingIOError, InterruptedError):
+                    data = None
+                except OSError:
+                    teardown(session); continue
+                if data == b"":
+                    finish_half_close(session, sock)
+                elif data:
+                    peer = session["peer"][sock]
+                    session["buffers"][peer].extend(data)
+                    if len(session["buffers"][peer]) >= 65536:
+                        try: interests(sock)
+                        except Exception: pass
+                    interests(peer)
+            if mask & selectors.EVENT_WRITE and sock in sessions:
+                try:
+                    sent = sock.send(session["buffers"][sock])
+                except (BlockingIOError, InterruptedError):
+                    continue
+                except OSError:
+                    teardown(session); continue
+                del session["buffers"][sock][:sent]
+                if not session["buffers"][sock] and sock in session["shutdown"]:
+                    pass
+                peer = session["peer"][sock]
+                if peer in session["eof"] and not session["buffers"][sock]:
+                    try: sock.shutdown(socket.SHUT_WR)
+                    except OSError: pass
+                    session["shutdown"].add(sock)
+                interests(sock)
+                if all(s in session["eof"] for s in (session["vsock"], session["unix"])) and not any(session["buffers"].values()):
+                    teardown(session)
+finally:
+    for session in list({id(s): s for s in sessions.values()}.values()):
+        teardown(session)
+    try:
+        if listener is not None:
+            selector.unregister(listener)
+            listener.close()
+    except Exception: pass
+    selector.close()
+    try:
+        state = json.load(open(state_path))
+        if state.get("pid") == os.getpid(): os.unlink(state_path)
+    except (OSError, ValueError, TypeError):
+        pass
+' "$CID" "$VSOCK_PORT" "$SSH_AUTH_SOCK" "$QEMU_PID" "$QEMU_STARTTIME" "$PIDFILE" "$VMID" "$MARKER" \
+    </dev/null >/dev/null 2>&1 9>&- &
+FORWARD_PID=$!
+for ((i = 0; i < 50; i++)); do
+    if [ -s "$PIDFILE" ] && read -r STATE_PID STATE_START STATE_PORT < <(state_fields "$PIDFILE") &&
+       [ "$STATE_PID" = "$FORWARD_PID" ] && [ "$STATE_PORT" = "$VSOCK_PORT" ] &&
+       [ "$(proc_starttime "$FORWARD_PID" 2>/dev/null || true)" = "$STATE_START" ]; then
+        echo "Forwarding active (PID $FORWARD_PID)"
+        exit 0
+    fi
+    kill -0 "$FORWARD_PID" 2>/dev/null || break
+    sleep 0.1
+done
+rm -f -- "$PIDFILE"
+echo "ERROR: AF_VSOCK forwarder failed to start" >&2
+exit 1

@@ -35,10 +35,10 @@ cleanup_build
 
 runner = Path('tools/pve-microvm-run').read_text()
 assert runner.index('trap cleanup EXIT') < runner.index('qm clone ') < runner.index('CREATED=1') < runner.index('qm set ')
-python = runner.split('python3 -c "', 1)[1].rsplit('"', 1)[0]
+python = runner.split('python3 -S -c "', 1)[1].rsplit('"', 1)[0]
 for response, code in [('{"exitcode":7,"out-data":"hello"}', 7),
                        ('{"exitcode":0}', 0), ('not JSON', 1), ('{}', 1), ('[]', 1), ('{"exitcode":true}', 1)]:
-    result = subprocess.run(['python3', '-c', python], input=response, text=True,
+    result = subprocess.run(['python3', '-S', '-c', python], input=response, text=True,
                             capture_output=True)
     assert result.returncode == code, (response, result.returncode)
 

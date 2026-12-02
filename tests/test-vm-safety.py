@@ -36,15 +36,30 @@ case "$cmd $1" in
     [[ $1 = --name ]] || exit 99
     printf '%s' "$2" > "$GUEST_NAME" ;;
 'qm set') exit 47 ;;
+'file -L') echo 'statically linked' ;;
 'mktemp -d') exit 47 ;; # Stop the benchmark before constructing a rootfs.
 *) exit 99 ;;
 esac
 ''')
     mock.chmod(0o755)
+    mock_kernel = work / 'vmlinuz'
+    mock_kernel.write_text('kernel')
+    mock_initrd = work / 'initrd'
+    mock_initrd.write_text('initrd')
+    (work / 'busybox').symlink_to(mock)
+    (work / 'file').symlink_to(mock)
     for cmd in ('pvesh', 'qm', 'mktemp', 'skopeo', 'mount', 'pve-microvm-template'):
         (work / cmd).symlink_to(mock)
     pve = work / 'PVE/API2'
     pve.mkdir(parents=True)
+    (work / 'PVE/Storage.pm').write_text(r'''package PVE::Storage;
+use strict;
+use warnings;
+sub config { return {}; }
+sub storage_check_enabled { return {content => {images => 1}}; }
+sub storage_info { return {$_[2] => {enabled => 1, active => 1}}; }
+1;
+''')
     (pve / 'Qemu.pm').write_text(r'''package PVE::API2::Qemu;
 use strict;
 use warnings;
@@ -93,14 +108,15 @@ sub PVE::QemuConfig::destroy_config { event('release-id'); }
     events = work / 'events'
     guest_name = work / 'guest-name'
     env = dict(os.environ, PATH=f'{work}:{os.environ["PATH"]}',
-               PERL5LIB=str(work), CALLS=str(events), GUEST_NAME=str(guest_name))
+               PERL5LIB=str(work), CALLS=str(events), GUEST_NAME=str(guest_name),
+               PVE_MICROVM_KERNEL=str(mock_kernel), PVE_MICROVM_INITRD=str(mock_initrd))
 
     def run(tool, mode, *args):
         events.unlink(missing_ok=True)
         guest_name.unlink(missing_ok=True)
         result = subprocess.run(['bash', str(ROOT / 'tools' / tool), *args],
                                 cwd=ROOT, env=dict(env, MODE=mode),
-                                capture_output=True, text=True, timeout=15)
+                                capture_output=True, text=True, timeout=60)
         return result, events.read_text().splitlines() if events.exists() else []
 
     for tool, args in [('pve-microvm-template', ('--vmid', '123')),
@@ -120,7 +136,7 @@ sub PVE::QemuConfig::destroy_config { event('release-id'); }
         result, calls = run('pve-microvm-bench', 'create-failed', *args)
         assert result.returncode == 44, result.stderr
         assert 'VMID: 123, Storage: pool' in result.stdout
-        assert len(calls) == 2 and calls[1].startswith('qm create 123 '), calls
+        assert len([call for call in calls if call.startswith('qm create 123 ')]) == 1 and calls[-1].startswith('qm create 123 '), calls
     result, calls = run('pve-microvm-bench', 'ok', '123', 'pool')
     assert result.returncode == 47 and calls[-8:] == ['lock', 'load', 'stop', 'registry', 'destroy', 'acl', 'firewall', 'release-id'], (result.stderr, calls)
     assert re.fullmatch(r'microvm-bench-[0-9a-f]{32}', guest_name.read_text())

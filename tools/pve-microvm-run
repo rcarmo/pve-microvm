@@ -14,6 +14,7 @@ set -euo pipefail
 # Source-tree and installed tools share the same explicit host mapping.
 ENV_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pve-microvm-env.sh"
 [ -f "$ENV_HELPER" ] || ENV_HELPER=/usr/share/pve-microvm/pve-microvm-env.sh
+# shellcheck source=tools/pve-microvm-env.sh
 source "$ENV_HELPER"
 source "${ENV_HELPER%/*}/lib/vm-safety.sh"
 pve_microvm_env ephemeral
@@ -26,8 +27,8 @@ CORES=1
 STORAGE="local-lvm"
 NET=1
 INTERACTIVE=0
+EXEC_TIMEOUT=300
 TEMPLATE_VMID=9000
-CMD=""
 
 usage() {
     cat <<EOF
@@ -42,6 +43,7 @@ Options:
   --storage STORE     PVE storage (default: $STORAGE)
   --no-net            Boot without network
   --template VMID     Use existing template (default: $TEMPLATE_VMID)
+  --timeout SECONDS   Guest command timeout (default: $EXEC_TIMEOUT)
   -it                 Interactive mode (attach serial console)
   --help              Show this help
 
@@ -54,6 +56,10 @@ EOF
     exit "${1:-0}"
 }
 
+require_arg() {
+    [[ -n ${2:-} && $2 != --* ]] || { echo "ERROR: $1 requires a value" >&2; exit 1; }
+}
+
 # Parse args
 DASH_DASH=0
 CMD_ARGS=()
@@ -62,15 +68,18 @@ while [[ $# -gt 0 ]]; do
         CMD_ARGS+=("$1"); shift; continue
     fi
     case "$1" in
-        --image)      IMAGE="$2"; shift 2 ;;
-        --memory)     MEMORY="$2"; shift 2 ;;
-        --cores)      CORES="$2"; shift 2 ;;
-        --storage)    STORAGE="$2"; shift 2 ;;
+        --image)      require_arg "$@"; IMAGE="$2"; shift 2 ;;
+        --memory)     require_arg "$@"; MEMORY="$2"; shift 2 ;;
+        --cores)      require_arg "$@"; CORES="$2"; shift 2 ;;
+        --storage)    require_arg "$@"; STORAGE="$2"; shift 2 ;;
         --no-net)     NET=0; shift ;;
-        --template)   TEMPLATE_VMID="$2"; shift 2 ;;
+        --net)        NET=1; shift ;;
+        --template)   require_arg "$@"; TEMPLATE_VMID="$2"; shift 2 ;;
+        --timeout)    require_arg "$@"; EXEC_TIMEOUT="$2"; shift 2 ;;
         -it|--interactive) INTERACTIVE=1; shift ;;
         --help|-h)    usage 0 ;;
         --)           DASH_DASH=1; shift ;;
+        -*)           echo "ERROR: unknown option before --: $1" >&2; exit 1 ;;
         *)            CMD_ARGS+=("$1"); shift ;;
     esac
 done
@@ -78,9 +87,13 @@ done
 log() { echo "[$PROG] $*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 
+[[ "$MEMORY" =~ ^[0-9]+$ ]] && [ "$MEMORY" -gt 0 ] || die "memory must be a positive integer"
+[[ "$CORES" =~ ^[0-9]+$ ]] && [ "$CORES" -gt 0 ] || die "cores must be a positive integer"
+[[ "$EXEC_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || die "timeout must be a positive integer"
+
 # Fail before creating anything if cluster inventory is unavailable. Allocate
 # after the template exists so its ID cannot be selected as the clone target.
-[[ $TEMPLATE_VMID =~ ^[0-9]+$ ]] || die "invalid template VM ID: $TEMPLATE_VMID"
+pve_microvm_validate_vmid "$TEMPLATE_VMID" || die "invalid template VM ID: $TEMPLATE_VMID"
 if ! template_config=$(qm config "$TEMPLATE_VMID" --current 1 2>/dev/null); then
     pve_microvm_require_free_id "$TEMPLATE_VMID" || die "cannot inspect template VM $TEMPLATE_VMID or confirm that its ID is free"
     log "No template at VMID $TEMPLATE_VMID. Creating one..."
@@ -103,6 +116,8 @@ cleanup() {
     exit "$rc"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 # Clone reserves the VM ID cluster-wide; do not clean up if it fails.
 log "Cloning template $TEMPLATE_VMID → $VMID"
@@ -114,16 +129,34 @@ qm set "$VMID" --memory "$MEMORY" --cores "$CORES" --tags "microvm,ephemeral" >/
 qm set "$VMID" --ciuser root --ipconfig0 ip=dhcp >/dev/null 2>&1
 
 if [ "$NET" -eq 0 ]; then
-    qm set "$VMID" --delete net0 >/dev/null 2>&1
+    current_config=$(qm config "$VMID" --current 1) || die "cannot inspect VM $VMID networking"
+    delete_args=()
+    while IFS=: read -r key rest; do
+        [[ $key =~ ^net[0-9]+$ ]] && delete_args+=(--delete "$key")
+    done <<< "$current_config"
+    [ ${#delete_args[@]} -eq 0 ] || qm set "$VMID" "${delete_args[@]}" >/dev/null 2>&1
 fi
 
 # Start
 log "Starting VM $VMID ($MEMORY MB, $CORES cores)"
 qm start "$VMID" >/dev/null 2>&1
 
+if [ "$INTERACTIVE" -eq 1 ]; then
+    log "Waiting for serial console..."
+    SERIAL_SOCKET="/var/run/qemu-server/${VMID}.serial0"
+    for ((i = 0; i < 100; i++)); do
+        [ -S "$SERIAL_SOCKET" ] && break
+        sleep 0.1
+    done
+    [ -S "$SERIAL_SOCKET" ] || die "serial console did not become ready"
+    log "Attaching serial console (Ctrl-O to exit)"
+    qm terminal "$VMID"
+    exit 0
+fi
+
 # Wait for agent
 log "Waiting for guest agent..."
-for i in $(seq 1 60); do
+for ((i = 0; i < 60; i++)); do
     if qm agent "$VMID" ping >/dev/null 2>&1; then
         break
     fi
@@ -132,19 +165,7 @@ done
 
 if ! qm agent "$VMID" ping >/dev/null 2>&1; then
     log "WARNING: Guest agent not responding after 120s"
-    if [ "$INTERACTIVE" -eq 1 ]; then
-        log "Falling back to serial console"
-        qm terminal "$VMID"
-        exit 0
-    fi
     exit 1
-fi
-
-# Interactive mode: attach console
-if [ "$INTERACTIVE" -eq 1 ]; then
-    log "Attaching serial console (Ctrl-O to exit)"
-    qm terminal "$VMID"
-    exit 0
 fi
 
 # Execute command
@@ -153,17 +174,23 @@ if [ ${#CMD_ARGS[@]} -eq 0 ]; then
 fi
 
 log "Executing: ${CMD_ARGS[*]}"
-qm guest exec "$VMID" -- "${CMD_ARGS[@]}" 2>&1 | python3 -c "
+qm guest exec "$VMID" --timeout "$EXEC_TIMEOUT" -- "${CMD_ARGS[@]}" | python3 -S -c "
 import json, sys
 try:
     d = json.load(sys.stdin)
-    if not isinstance(d, dict) or type(d.get('exitcode')) is not int or not 0 <= d['exitcode'] <= 255:
-        raise ValueError('missing or invalid exitcode')
+    if not isinstance(d, dict):
+        raise ValueError('response is not an object')
+    if type(d.get('exitcode')) is int and 0 <= d['exitcode'] <= 255:
+        code = d['exitcode']
+    elif bool(d.get('exited')) and type(d.get('signal')) is int and 1 <= d['signal'] <= 127:
+        code = 128 + d['signal']
+    else:
+        raise ValueError('missing or invalid exit status')
     out = d.get('out-data', '')
     err = d.get('err-data', '')
     if out: sys.stdout.write(out)
     if err: sys.stderr.write(err)
-    sys.exit(d['exitcode'])
+    sys.exit(code)
 except (ValueError, TypeError) as exc:
     print(f'invalid guest-exec response: {exc}', file=sys.stderr)
     sys.exit(1)

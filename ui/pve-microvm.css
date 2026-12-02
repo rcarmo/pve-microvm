@@ -2,7 +2,7 @@
  * pve-microvm UI styles
  *
  * Custom styles for microvm VMs in the Proxmox VE web interface.
- * Loaded via <link> in index.html.tpl by the postinst patch script.
+ * Loaded dynamically by ui/pve-microvm.js after the PVE UI starts.
  */
 
 /* ── Tag badge ──────────────────────────────────────────────────── */

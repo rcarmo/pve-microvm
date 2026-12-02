@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 source = (ROOT / 'debian/pve-microvm.postinst').read_text()
 patcher = '/usr/share/pve-microvm/pve-microvm-patch'
 assert source.count(patcher) == 2
+assert 'chmod 0700 /var/run/pve-microvm || true' in source
 
 # Direct invocations must use the same owned scratch/cache configuration.
 import os, sys

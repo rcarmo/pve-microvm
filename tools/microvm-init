@@ -25,7 +25,23 @@ hostname microvm 2>/dev/null
 ip link set lo up 2>/dev/null
 
 # Network: find first ethernet interface, DHCP unless static config exists
-IFACE=$(ls /sys/class/net 2>/dev/null | grep -v lo | head -n 1)
+IFACE=""
+for path in /sys/class/net/eth* /sys/class/net/en*; do
+    [ -e "$path" ] || continue
+    IFACE=${path##*/}
+    break
+done
+if [ -z "$IFACE" ]; then
+    for path in /sys/class/net/*; do
+        [ -e "$path" ] || continue
+        candidate=${path##*/}
+        case "$candidate" in
+            lo|docker*|veth*|br-*|virbr*) continue ;;
+        esac
+        IFACE=$candidate
+        break
+    done
+fi
 if [ -n "$IFACE" ]; then
     ip link set "$IFACE" up 2>/dev/null
     if [ ! -f /etc/microvm-static-net ] && ! grep -rqs '^Address=' /etc/systemd/network/*.network 2>/dev/null; then

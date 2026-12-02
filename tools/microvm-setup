@@ -42,7 +42,7 @@ has_static_config() {
 }
 
 log "Waiting for network..."
-for i in $(seq 1 30); do
+for ((i = 0; i < 30; i++)); do
     if ip route show default 2>/dev/null | grep -q default; then
         break
     fi
@@ -72,11 +72,11 @@ SOURCES
 fi
 
 log "Updating package lists..."
-apt-get update -qq 2>/dev/null || true
+apt-get update -qq 2>/dev/null || { log "ERROR: apt-get update failed"; exit 1; }
 
 # Install cloud-init
 log "Installing cloud-init..."
-apt-get install -y -qq cloud-init 2>/dev/null || log "warning: cloud-init install failed"
+apt-get install -y -qq cloud-init 2>/dev/null || { log "ERROR: cloud-init install failed"; exit 1; }
 
 # Configure cloud-init for nocloud (PVE config drive)
 if [ -d /etc/cloud/cloud.cfg.d ]; then
@@ -113,13 +113,20 @@ cloud_final_modules:
 CLOUDCFG
 fi
 
-# Install QEMU guest agent
-log "Installing qemu-guest-agent..."
-apt-get install -y -qq qemu-guest-agent 2>/dev/null || log "warning: qemu-guest-agent install failed"
+# Install QEMU guest agent unless the template explicitly disabled it.
+if [ -f /etc/microvm-no-agent ]; then
+    log "Skipping qemu-guest-agent (disabled by profile)"
+else
+    if [ -f /etc/systemd/system/qemu-guest-agent.service ]; then
+        log "Keeping existing custom qemu-guest-agent.service"
+    else
+        log "Installing qemu-guest-agent..."
+        apt-get install -y -qq qemu-guest-agent 2>/dev/null || { log "ERROR: qemu-guest-agent install failed"; exit 1; }
+    fi
 
-# Enable guest agent to start on boot
-if command -v systemctl >/dev/null 2>&1; then
-    systemctl enable qemu-guest-agent 2>/dev/null || true
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl enable qemu-guest-agent 2>/dev/null || true
+    fi
 fi
 
 # Install Docker CE (skip if /etc/microvm-no-docker exists)
@@ -129,26 +136,26 @@ else
     log "Installing Docker..."
     apt-get install -y -qq ca-certificates curl 2>/dev/null || true
 
-# Add Docker's GPG key and repo
-install -m 0755 -d /etc/apt/keyrings
-curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc 2>/dev/null || true
-chmod a+r /etc/apt/keyrings/docker.asc 2>/dev/null || true
+    # Add Docker's GPG key and repo. Requested components fail closed before
+    # the completion marker is written so a later boot can retry safely.
+    install -m 0755 -d /etc/apt/keyrings
+    curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc 2>/dev/null \
+        || { log "ERROR: Docker key download failed"; exit 1; }
+    chmod a+r /etc/apt/keyrings/docker.asc
 
-if [ -f /etc/apt/keyrings/docker.asc ]; then
     ARCH=$(dpkg --print-architecture)
     CODENAME=$(. /etc/os-release && echo "$VERSION_CODENAME")
     echo "deb [arch=$ARCH signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $CODENAME stable" > \
         /etc/apt/sources.list.d/docker.list
 
-    apt-get update -qq 2>/dev/null || true
-    apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin 2>/dev/null || \
-        log "warning: Docker install failed"
-fi
+    apt-get update -qq >/dev/null || { log "ERROR: Docker repository update failed"; exit 1; }
+    apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
+        || { log "ERROR: Docker install failed"; exit 1; }
 fi  # end Docker block
 
 # Configure serial console getty
 log "Configuring serial console..."
-if command -v systemctl >/dev/null 2>&1; then
+if command -v systemctl >/dev/null 2>&1 && [ ! -e /etc/systemd/system/microvm-console.service ]; then
     systemctl enable serial-getty@ttyS0.service 2>/dev/null || true
 fi
 
