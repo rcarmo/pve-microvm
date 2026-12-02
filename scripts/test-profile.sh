@@ -37,10 +37,21 @@ if [[ "${1-}" == "--check-child-tracing" ]]; then
         bash -c 'date +%s >/dev/null && mktemp -u >/dev/null'
     exit $?
 fi
+workload=(bash "$ROOT/tests/run-tests.sh")
+workload_label='full local regression suite'
+if [[ ${1-} == -- && $# -gt 1 ]]; then
+    shift
+    workload=("$@")
+    workload_label='explicit pre-release workload'
+elif [[ $# -ne 0 ]]; then
+    printf 'Usage: %s [-- command [args...]]\n' "$0" >&2
+    exit 2
+fi
+source_revision=$(git -C "$ROOT" rev-parse HEAD)
 SUMMARY="$ROOT/docs/profiling/latest.md"
 mkdir -p "$(dirname "$SUMMARY")"
 {
-    git -C "$ROOT" rev-parse HEAD
+    printf '%s\n' "$source_revision"
     git -C "$ROOT" status --short
     valgrind --version
     bash --version | sed -n '1p'
@@ -48,16 +59,16 @@ mkdir -p "$(dirname "$SUMMARY")"
     printf 'Commands: Callgrind CPU pass; Memcheck allocation pass; both trace children\n'
     printf 'CPU: instrumented instruction events (not wall-clock samples); allocations: full xtree events\n'
     printf 'Valgrind tools cannot run together: equivalent workload captured twice as a pair\n'
-    printf 'Workload: full mock/static suite; TMPDIR=%s\n' "$TMPDIR"
+    printf 'Workload: %s; TMPDIR=%s\n' "$workload_label" "$TMPDIR"
 } > "$REPORT/receipt.txt"
 set +e
 PVE_MICROVM_UNDER_VALGRIND=1 valgrind --tool=callgrind --trace-children=yes \
     --callgrind-out-file="$REPORT/cpu.%p" --log-file="$REPORT/callgrind.%p.log" \
-    bash "$ROOT/tests/run-tests.sh" > "$REPORT/cpu-tests.log" 2>&1
+    "${workload[@]}" > "$REPORT/cpu-tests.log" 2>&1
 cpu_rc=$?
 PVE_MICROVM_UNDER_VALGRIND=1 valgrind --tool=memcheck --trace-children=yes --xtree-memory=full \
     --xtree-memory-file="$REPORT/heap.%p" --log-file="$REPORT/memcheck.%p.log" \
-    bash "$ROOT/tests/run-tests.sh" > "$REPORT/tests.log" 2>&1
+    "${workload[@]}" > "$REPORT/tests.log" 2>&1
 heap_rc=$?
 rc=$((cpu_rc || heap_rc))
 set -e
@@ -69,14 +80,13 @@ tail -8 "$REPORT/tests.log"
 python3 "$ROOT/scripts/analyse-profiles.py" "$REPORT" > "$REPORT/profile-summary.log"
 {
     printf '# Latest pre-release profiling\n\n'
-    printf 'Workload: full local regression suite, run once for each profile type.\n\n'
+    printf 'Workload: %s, run once for each profile type.\n\n' "$workload_label"
     printf 'Exit codes: CPU run %s; allocation run %s (zero means success).\n\n' "$cpu_rc" "$heap_rc"
-    printf 'Source revision: `%s`.\n\n' "$(git -C "$ROOT" rev-parse HEAD)"
+    printf 'Source revision: `%s`.\n\n' "$source_revision"
     printf 'Tool version: `%s`.\n\n' "$(valgrind --version)"
     cat "$REPORT/profile-summary.md"
     printf '\n## Analysis\n\n'
-    printf 'Python startup and imports use most of the measured work in the mock tests.\n'
-    printf 'The tests do not measure PVE runtime or guest performance. Each test keeps its\n'
-    printf 'process isolation. Raw profiles and temporary files are deleted after analysis.\n'
+    printf 'Review the measured hotspots against the selected workload. Raw profiles and\n'
+    printf 'temporary files are deleted after analysis.\n'
 } > "$SUMMARY"
 exit "$rc"

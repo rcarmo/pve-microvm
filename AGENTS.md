@@ -59,7 +59,7 @@ The patching model is invasive by design, so every change must be reversible, id
 * Do not rebase published history.
 * Keep commits outcome-focused: one logical fix or feature per commit.
 * For release builds, update `debian/changelog`, tag `vX.Y.Z`, push the commit and tag, then let GitHub Actions publish assets.
-* Before tagging, run `make test-profile` and analyse and discard the captures as described above. Release CI runs `make test` in parallel with the kernel job, and publishes only after both pass.
+* Before tagging, run paired CPU and allocation profiling and analyse and discard the captures. Use `make test-profile` for the whole suite, or `bash scripts/test-profile.sh -- <command>` for an equivalent pair focused on the changed paths. Run `make test` separately when profiling a subset. Release CI runs the full regression suite in parallel with the kernel job and publishes only after both pass.
 * The kernel job saves tested outputs on `main` when kernel build inputs change. Releases reuse an exact cache hit, then rerun the config and boot checks. A cache miss builds from source.
 * To retry an unpublished tag with the current release workflow, run `gh workflow run build.yml --ref main -f tag=vX.Y.Z`. This checks out the existing tag; do not move it to pick up CI changes.
 * Installation instructions should not hardcode package versions. Prefer commands that resolve the latest release asset dynamically.
@@ -118,7 +118,7 @@ changing `TMPDIR`, with the packaged `tools/lib/project-tmp.sh` resolver:
 * Pre-release profiling scratch uses `runs/tests/<run-id>/profiles/`, which
   is disposable and separate from source. `make test-profile` captures
   Callgrind CPU instructions and Memcheck allocation trees in paired equivalent
-  full-suite passes (Valgrind cannot combine these tools). Both are analysed
+  passes (Valgrind cannot combine these tools). Both are analysed
   then deleted after a run; instruction counts are not wall-clock latency samples.
 * `make clean CONFIRM_IDLE=yes` removes only the resolved root's `cache`,
   `build`, `tests`, `logs`, `runs` after jobs stop and concise conclusions are recorded. Never migrate/delete
