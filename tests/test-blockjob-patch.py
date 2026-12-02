@@ -105,7 +105,73 @@ Test::More::done_testing();
 '''
     subprocess.run(['perl', '-e', perl, str(path)], check=True)
 
-assert '/usr/share/perl5/PVE/QemuServer/BlockJob.pm' in (ROOT / 'debian/pve-microvm.triggers').read_text()
+# QemuServer schema insertion is conditional for minimal fixtures, and is
+# normalized to one entry immediately before balloon for real PVE layouts.
+qs_code = patcher.split("<< 'PATCHQS'\n", 1)[1].split('\nPATCHQS', 1)[0]
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / 'QemuServer.pm'
+    transform = re.sub(r'^path = .*$', f'path = {str(path)!r}', qs_code, flags=re.M)
+    schema_block = '''    # pve-microvm: register virtio-mem schema
+    'virtio-mem' => {
+        optional => 1,
+        type => 'integer',
+        minimum => 0,
+        description => "Amount of hot-pluggable virtio-mem RAM in MiB for microvm guests.",
+    },
+'''
+    minimal = 'use PVE::QemuServer::Machine;\nsub config_to_command {\n}\n'
+    path.write_text(minimal)
+    result = subprocess.run(['python3', '-c', transform], capture_output=True, text=True)
+    assert result.returncode == 0 and schema_block not in path.read_text()
+    full = '''use PVE::QemuServer::Machine;
+our $confdesc = {
+    balloon => {
+        optional => 1,
+        type => 'integer',
+    },
+};
+sub config_to_command {
+}
+1;
+'''
+    def apply_qs(text):
+        path.write_text(text)
+        result = subprocess.run(['python3', '-c', transform], capture_output=True, text=True)
+        return result, path.read_text()
+    result, patched = apply_qs(full)
+    assert result.returncode == 0
+    assert patched.count(schema_block) == 1
+    assert patched.index(schema_block) < patched.index('    balloon => {')
+    result, twice = apply_qs(patched)
+    assert result.returncode == 0 and twice == patched
+    duplicated = full.replace('    balloon => {', schema_block + schema_block + '    balloon => {')
+    result, normalized = apply_qs(duplicated)
+    assert result.returncode == 0 and normalized == patched
+    perl = r'''
+use strict; use warnings; no warnings 'once';
+BEGIN {
+    package PVE::QemuServer::Machine;
+    sub import { }
+    $INC{'PVE/QemuServer/Machine.pm'} = 1;
+    package PVE::QemuServer::MicroVM;
+    sub import { }
+    $INC{'PVE/QemuServer/MicroVM.pm'} = 1;
+}
+require $ARGV[0];
+sub check_type {
+    my ($schema, $key, $value) = @_;
+    my $desc = $schema->{$key} or die "unknown setting '$key'\n";
+    die "bad type\n" if $desc->{type} ne 'integer' || $value !~ /^\d+$/;
+    die "below minimum\n" if $value < $desc->{minimum};
+    return $value;
+}
+die 'virtio-mem rejected' unless check_type($main::confdesc, 'virtio-mem', 1024) == 1024;
+'''
+    subprocess.run(['perl', '-e', perl, str(path)], check=True)
+
+triggers = (ROOT / 'debian/pve-microvm.triggers').read_text()
+assert '/usr/share/perl5/PVE/QemuServer/BlockJob.pm' in triggers
+assert '/usr/share/pve-manager/index.html.tpl' in triggers
 print('BlockJob layout refusal, dry-run, idempotency and mirror dispatch passed')
 
 # Execute apply/reapply/rollback against an isolated filesystem. Exercise both
@@ -135,11 +201,21 @@ with tempfile.TemporaryDirectory() as tmp:
     blockdev_original = (ROOT / 'tests/fixtures/Blockdev.pm').read_text()
     hook = root / 'patch'
     hook.write_text(patcher.replace('/usr/share/', str(root / 'usr/share') + '/'))
+    expected_modes = {
+        machine_path: 0o640,
+        qs_path: 0o600,
+        block_path: 0o644,
+        blockdev_path: 0o660,
+    }
+    index_path = manager / 'index.html.tpl'
     for kind in ('fresh', 'legacy'):
         machine_path.write_text(machine)
         qs_path.write_text(qs)
         block_path.write_text(original)
         blockdev_path.write_text(blockdev_original)
+        for target, mode in expected_modes.items():
+            target.chmod(mode)
+        index_path.chmod(0o640)
         (source / '.applied').unlink(missing_ok=True)
         backup = source / 'backup'
         if backup.exists():
@@ -164,15 +240,60 @@ with tempfile.TemporaryDirectory() as tmp:
             (backup / 'Machine.pm.orig').write_text('stale')
             (backup / 'QemuServer.pm.orig').write_text('stale')
         subprocess.run(['bash', str(hook), 'apply'], check=True, capture_output=True)
+        for target, mode in expected_modes.items():
+            assert (target.stat().st_mode & 0o7777) == mode, f'mode changed for {target}'
+        assert (index_path.stat().st_mode & 0o7777) == 0o640
         assert "pve-microvm: unversioned microvm uses -drive" in block_path.read_text()
         assert (backup / 'BlockJob.pm.orig').read_text() == original
         subprocess.run(['sha256sum', '-c', str(backup / 'blockjob.sha256')], check=True,
                        capture_output=True)
         once = [p.read_text() for p in (machine_path, qs_path, block_path, blockdev_path)]
         manifest = (backup / 'blockjob.sha256').read_text()
+        # A comment is not a script include, and missing </head> fails closed.
+        comment_only = '<html>\n<!-- <script src="/pve2/js/pve-microvm.js"></script> -->\n</html>\n'
+        index_path.write_text(comment_only)
+        result = subprocess.run(['bash', str(hook), 'apply'], capture_output=True)
+        assert result.returncode != 0 and index_path.read_text() == comment_only
+        assert b'no </head> insertion anchor' in result.stderr
+        assert not list(manager.glob('.index.html.tpl.*'))
+        # Missing deployed assets also make status truthful.
+        (manager / 'css/pve-microvm.css').unlink()
+        status = subprocess.run(['bash', str(hook), 'status'], check=True,
+                                capture_output=True, text=True)
+        assert status.stdout.strip() == 'not applied'
+        # Replacing the manager template must make status fail closed until the
+        # same stamped apply path atomically injects the script again.
+        index_path.write_text('<html>\n<head>\n</head>\n</html>\n')
+        index_path.chmod(0o604)
+        status = subprocess.run(['bash', str(hook), 'status'], check=True,
+                                capture_output=True, text=True)
+        assert status.stdout.strip() == 'not applied'
         subprocess.run(['bash', str(hook), 'apply'], check=True, capture_output=True)
+        assert re.search(
+            r'(?m)^[ \t]*<script\b[^>]*\bsrc="/pve2/js/pve-microvm\.js"[^>]*></script>[ \t]*$',
+            index_path.read_text(),
+        )
+        assert (index_path.stat().st_mode & 0o7777) == 0o604
+        inline = ('<html><head><meta charset="utf-8">'
+                  '<script type="text/javascript" src="/pve2/js/pve-microvm.js"></script>'
+                  '</head></html>\n')
+        index_path.write_text(inline)
+        subprocess.run(['bash', str(hook), 'apply'], check=True, capture_output=True)
+        assert index_path.read_text() == inline
+        assert (manager / 'css/pve-microvm.css').is_file()
+        status = subprocess.run(['bash', str(hook), 'status'], check=True,
+                                capture_output=True, text=True)
+        assert status.stdout.startswith('applied (')
         assert once == [p.read_text() for p in (machine_path, qs_path, block_path, blockdev_path)]
         assert manifest == (backup / 'blockjob.sha256').read_text()
+        # Concurrent stamped refreshes serialize through the patch lock.
+        first = subprocess.Popen(['bash', str(hook), 'apply'], stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE)
+        second = subprocess.Popen(['bash', str(hook), 'apply'], stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE)
+        first_out = first.communicate(timeout=120)
+        second_out = second.communicate(timeout=120)
+        assert first.returncode == 0 and second.returncode == 0, (first_out, second_out)
         # File-trigger replacement of just BlockJob must leave the stamped
         # fast path and reapply safely, pairing the new pristine original.
         replacement = original.replace('use warnings;', 'use warnings;\n# upstream update')
@@ -212,3 +333,34 @@ with tempfile.TemporaryDirectory() as tmp:
             assert blockdev_path.read_text() == blockdev_replacement
             assert machine_path.read_text() == machine and qs_path.read_text() == qs
 print('BlockJob fresh/legacy upgrade, stamped apply, replacement and verified rollback passed')
+
+# The shared copy primitive cleans its sibling temp after a replace failure.
+atomic = re.search(r'atomic_copy_file\(\) \{.*?\n\}', patcher, re.S).group()
+atomic_helper = patcher.split("PVE_MICROVM_ATOMIC_HELPER=\"$(cat <<'PVEATOMICPY'\n", 1)[1].split(
+    '\nPVEATOMICPY\n)"', 1
+)[0]
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    src = root / 'source'
+    src.write_text('fixture\n')
+    dst = root / 'destination'
+    dst.mkdir()
+    result = subprocess.run(['bash', '-c', atomic + f'\natomic_copy_file {src} {dst}'],
+                            capture_output=True,
+                            env={**os.environ, 'PVE_MICROVM_ATOMIC_HELPER': atomic_helper})
+    assert result.returncode != 0
+    assert not list(root.glob('.destination.*'))
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    source = root / 'source'
+    source.write_text('replacement\n')
+    target = root / 'target'
+    target.write_text('original\n')
+    link = root / 'link'
+    link.symlink_to(target)
+    atomic_exec = atomic_helper + '''\nimport sys\natomic_write(sys.argv[1], b"replacement\\n")\n'''
+    subprocess.run(['python3', '-c', atomic_exec, str(link)], check=True)
+    assert not link.is_symlink() and (link.stat().st_mode & 0o7777) == 0o644
+assert 'install -m 644' not in patcher
+assert 'cp -a ' not in patcher
+print('Atomic copy cleanup, symlink replacement mode and live-copy primitive contracts passed')

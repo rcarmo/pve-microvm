@@ -20,12 +20,174 @@ PVE_JS_DIR="/usr/share/pve-manager/js"
 INDEX_TPL="/usr/share/pve-manager/index.html.tpl"
 
 STAMP="/usr/share/pve-microvm/.applied"
+LOCK_FILE="${PVE_MICROVM_PATCH_LOCK:-/usr/share/pve-microvm/.patch.lock}"
 
 log() { echo "pve-microvm: $*"; }
 die() { echo "pve-microvm: ERROR: $*" >&2; exit 1; }
 
+# One Python primitive backs every durable replacement. It uses only built-in
+# os/stat modules (avoiding heavy stdlib tempfile/shutil/random imports on every
+# patch preflight/apply invocation) and enforces O_EXCL|O_NOFOLLOW temp creation.
+PVE_MICROVM_ATOMIC_HELPER="$(cat <<'PVEATOMICPY'
+import os
+import stat
+
+
+def strip_html_comments(text):
+    out = []
+    pos = 0
+    while True:
+        start = text.find("<!--", pos)
+        if start < 0:
+            out.append(text[pos:])
+            break
+        out.append(text[pos:start])
+        end = text.find("-->", start + 4)
+        if end < 0:
+            break
+        pos = end + 3
+    return "".join(out)
+
+
+def has_microvm_script_tag(text):
+    visible = strip_html_comments(text)
+    needle = 'src="/pve2/js/pve-microvm.js"'
+    pos = 0
+    while True:
+        idx = visible.find("<script", pos)
+        if idx < 0:
+            return False
+        end = visible.find(">", idx)
+        close = visible.find("</script>", end + 1) if end >= 0 else -1
+        if end < 0 or close < 0:
+            return False
+        tag_open = visible[idx:end + 1]
+        if needle in tag_open and visible[end + 1:close].strip() == "":
+            return True
+        pos = close + 9
+
+
+def remove_microvm_script_tags(text):
+    needle = 'src="/pve2/js/pve-microvm.js"'
+    out = []
+    pos = 0
+    while True:
+        idx = text.find("<script", pos)
+        if idx < 0:
+            out.append(text[pos:])
+            break
+        # Do not touch HTML comments
+        cstart = text.rfind("<!--", pos, idx)
+        if cstart >= 0 and text.find("-->", cstart + 4, idx) < 0:
+            cend = text.find("-->", idx)
+            if cend < 0:
+                out.append(text[pos:])
+                break
+            out.append(text[pos:cend + 3])
+            pos = cend + 3
+            continue
+        end = text.find(">", idx)
+        close = text.find("</script>", end + 1) if end >= 0 else -1
+        if end >= 0 and close >= 0 and needle in text[idx:end + 1] and text[end + 1:close].strip() == "":
+            line_start = text.rfind("\n", pos, idx)
+            prefix_start = pos if line_start < 0 else line_start + 1
+            after = close + 9
+            while after < len(text) and text[after] in (" ", "\t"):
+                after += 1
+            if text[prefix_start:idx].strip() == "" and after < len(text) and text[after] == "\n":
+                out.append(text[pos:prefix_start])
+                pos = after + 1
+            else:
+                out.append(text[pos:idx])
+                pos = after
+        else:
+            out.append(text[pos:idx + 7])
+            pos = idx + 7
+    return "".join(out)
+
+
+def atomic_write(path, data, metadata=None, explicit_mode=None):
+    if metadata is None:
+        metadata = os.stat(path, follow_symlinks=False)
+    if explicit_mode is not None:
+        mode = explicit_mode
+    elif stat.S_ISLNK(metadata.st_mode):
+        mode = 0o644
+    else:
+        mode = stat.S_IMODE(metadata.st_mode)
+    payload = data.encode() if isinstance(data, str) else data
+    parent = os.path.dirname(path) or "."
+    os.makedirs(parent, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
+    tmp_path = None
+    fd = -1
+    try:
+        for attempt in range(64):
+            candidate = os.path.join(parent, f".{os.path.basename(path)}.{os.getpid()}.{attempt}")
+            try:
+                fd = os.open(candidate, flags, mode)
+                tmp_path = candidate
+                break
+            except FileExistsError:
+                continue
+        if tmp_path is None:
+            raise OSError(f"unable to allocate temporary file in {parent}")
+        try:
+            view = memoryview(payload)
+            while view:
+                written = os.write(fd, view)
+                view = view[written:]
+            os.fchmod(fd, mode)
+            try:
+                os.fchown(fd, metadata.st_uid, metadata.st_gid)
+            except PermissionError:
+                pass
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp_path, path)
+        tmp_path = None
+        dir_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except FileNotFoundError:
+                pass
+
+
+def atomic_copy_file(src_path, dst_path, explicit_mode=None):
+    try:
+        metadata = os.stat(dst_path, follow_symlinks=False)
+    except FileNotFoundError:
+        metadata = os.stat(src_path, follow_symlinks=False)
+    with open(src_path, "rb") as src:
+        atomic_write(dst_path, src.read(), metadata, explicit_mode)
+PVEATOMICPY
+)"
+export PVE_MICROVM_ATOMIC_HELPER
+
+atomic_copy_files() {
+    [ "$#" -gt 0 ] || return 0
+    python3 -S -c "$PVE_MICROVM_ATOMIC_HELPER
+import sys
+args = sys.argv[1:]
+for i in range(0, len(args), 3):
+    mode = int(args[i + 2], 8) if args[i + 2] else None
+    atomic_copy_file(args[i], args[i + 1], mode)" "$@"
+}
+
+atomic_copy_file() {
+    atomic_copy_files "$1" "$2" "${3:-}"
+}
+
 patch_machine() {
     python3 -S - "$@" << 'PATCHMACHINE'
+import os
 import sys
 
 path = "/usr/share/perl5/PVE/QemuServer/Machine.pm"
@@ -84,8 +246,12 @@ required = (new_re, "return 'microvm' if $machine_type =~ m/^microvm/;",
 if not all(marker in text for marker in required):
     raise SystemExit("Machine.pm layout unsupported: required hook missing")
 if "--check" not in sys.argv:
-    with open(path, "w") as f:
-        f.write(text)
+    helper = os.environ.get("PVE_MICROVM_ATOMIC_HELPER")
+    if helper is None:
+        source = __import__("pathlib").Path("tools/pve-microvm-patch").read_text()
+        helper = source.split("PVE_MICROVM_ATOMIC_HELPER=\"$(cat <<'PVEATOMICPY'\n", 1)[1].split("\nPVEATOMICPY\n)\"", 1)[0]
+    exec(helper)
+    atomic_write(path, text)
 
 for c in changes:
     print(f"  {c}")
@@ -94,17 +260,33 @@ PATCHMACHINE
 
 patch_qemu_server() {
     python3 -S - "$@" << 'PATCHQS'
+import os
+import sys
+
 path = "/usr/share/perl5/PVE/QemuServer.pm"
 with open(path) as f:
     lines = f.readlines()
 
-# Remove every copy of our exact import/delegation block first. This heals
-# hosts affected by older package upgrades that inserted the block repeatedly.
+schema = [
+    "    # pve-microvm: register virtio-mem schema\n",
+    "    'virtio-mem' => {\n",
+    "        optional => 1,\n",
+    "        type => 'integer',\n",
+    "        minimum => 0,\n",
+    '        description => "Amount of hot-pluggable virtio-mem RAM in MiB for microvm guests.",\n',
+    "    },\n",
+]
+
+# Remove every copy of our exact import, delegation and schema blocks first.
+# This heals hosts affected by older package upgrades or duplicated applies.
 clean = []
 i = 0
 while i < len(lines):
     if lines[i] == "use PVE::QemuServer::MicroVM;\n":
         i += 1
+        continue
+    if lines[i:i + len(schema)] == schema:
+        i += len(schema)
         continue
     if (
         lines[i] == "    # pve-microvm: delegate to microvm command builder\n"
@@ -121,12 +303,16 @@ while i < len(lines):
 out = []
 added_use = False
 added_check = False
+has_balloon = any(line == "    balloon => {\n" for line in clean)
 for line in clean:
     if not added_use and line.startswith("use PVE::QemuServer::Machine;"):
         out.append(line)
         out.append("use PVE::QemuServer::MicroVM;\n")
         added_use = True
         continue
+
+    if has_balloon and line == "    balloon => {\n":
+        out.extend(schema)
 
     if not added_check and line.startswith("sub config_to_command {"):
         out.append(line)
@@ -145,16 +331,26 @@ if sum(line == "use PVE::QemuServer::MicroVM;\n" for line in out) != 1:
     raise SystemExit("QemuServer.pm import normalization failed")
 if sum("PVE::QemuServer::MicroVM::is_microvm" in line for line in out) != 1:
     raise SystemExit("QemuServer.pm delegation normalization failed")
-import sys
+if has_balloon:
+    if sum(line == "    # pve-microvm: register virtio-mem schema\n" for line in out) != 1:
+        raise SystemExit("QemuServer.pm virtio-mem schema normalization failed")
+    balloon_index = out.index("    balloon => {\n")
+    if out[balloon_index - len(schema):balloon_index] != schema:
+        raise SystemExit("QemuServer.pm virtio-mem schema insertion failed")
 if "--check" not in sys.argv:
-    with open(path, "w") as f:
-        f.writelines(out)
+    helper = os.environ.get("PVE_MICROVM_ATOMIC_HELPER")
+    if helper is None:
+        source = __import__("pathlib").Path("tools/pve-microvm-patch").read_text()
+        helper = source.split("PVE_MICROVM_ATOMIC_HELPER=\"$(cat <<'PVEATOMICPY'\n", 1)[1].split("\nPVEATOMICPY\n)\"", 1)[0]
+    exec(helper)
+    atomic_write(path, ''.join(out))
 print(f"  QemuServer.pm patched (use: {added_use}, delegate: {added_check})")
 PATCHQS
 }
 
 patch_block_job() {
     python3 -S - "$@" << 'PATCHBLOCKJOB'
+import os
 import sys
 
 path = "/usr/share/perl5/PVE/QemuServer/BlockJob.pm"
@@ -184,14 +380,19 @@ else:
 if "        blockdev_mirror($source, $dest, $jobs, $completion, $options);" not in body or "        qemu_drive_mirror(" not in body:
     raise SystemExit("BlockJob.pm layout unsupported: mirror branches missing")
 if "--check" not in sys.argv:
-    with open(path, "w") as f:
-        f.write(head + body)
+    helper = os.environ.get("PVE_MICROVM_ATOMIC_HELPER")
+    if helper is None:
+        source = __import__("pathlib").Path("tools/pve-microvm-patch").read_text()
+        helper = source.split("PVE_MICROVM_ATOMIC_HELPER=\"$(cat <<'PVEATOMICPY'\n", 1)[1].split("\nPVEATOMICPY\n)\"", 1)[0]
+    exec(helper)
+    atomic_write(path, head + body)
 print("  BlockJob.pm microvm drive-mirror guard verified")
 PATCHBLOCKJOB
 }
 
 patch_blockdev() {
     python3 -S - "$@" << 'PATCHBLOCKDEV'
+import os
 import sys
 
 path = "/usr/share/perl5/PVE/QemuServer/Blockdev.pm"
@@ -244,20 +445,32 @@ elif body.count(old) == 1 and "pve-microvm:" not in body:
 else:
     raise SystemExit("Blockdev.pm layout unsupported: block info mapping missing or conflicting")
 if "--check" not in sys.argv:
-    with open(path, "w") as f:
-        f.write(text)
+    helper = os.environ.get("PVE_MICROVM_ATOMIC_HELPER")
+    if helper is None:
+        source = __import__("pathlib").Path("tools/pve-microvm-patch").read_text()
+        helper = source.split("PVE_MICROVM_ATOMIC_HELPER=\"$(cat <<'PVEATOMICPY'\n", 1)[1].split("\nPVEATOMICPY\n)\"", 1)[0]
+    exec(helper)
+    atomic_write(path, text)
 print("  Blockdev.pm microvm backend mapping verified")
 PATCHBLOCKDEV
 }
 
 cmd_apply() {
+    local lock_dir
+    lock_dir=$(dirname "$LOCK_FILE")
+    mkdir -p "$lock_dir"
+    exec 9>"$LOCK_FILE"
+    flock -x 9
+
     local use_count check_count
     use_count=$(grep -c '^use PVE::QemuServer::MicroVM;$' "$QEMU_SERVER_PM" 2>/dev/null || true)
     check_count=$(grep -c 'PVE::QemuServer::MicroVM::is_microvm' "$QEMU_SERVER_PM" 2>/dev/null || true)
     if [ -f "$STAMP" ] && [ "$use_count" -eq 1 ] && [ "$check_count" -eq 1 ] \
         && grep -q "pve-microvm: microvm doesn't use +pveN versioning" "$MACHINE_PM" \
         && grep -q "pve-microvm: unversioned microvm uses -drive" "$BLOCK_JOB_PM" \
-        && grep -q "pve-microvm: resolve anonymous virtio disks" "$BLOCKDEV_PM"; then
+        && grep -q "pve-microvm: resolve anonymous virtio disks" "$BLOCKDEV_PM" \
+        && { ! grep -q '^    balloon => {$' "$QEMU_SERVER_PM" \
+            || grep -q 'pve-microvm: register virtio-mem schema' "$QEMU_SERVER_PM"; }; then
         patch_machine --check
         patch_qemu_server --check
         patch_block_job --check
@@ -267,7 +480,7 @@ cmd_apply() {
         # /usr/share/pve-microvm but qemu-server is already patched. Refresh
         # deployed files without inserting a second Perl block.
         log "patches already applied; refreshing module and UI"
-        install -m 644 /usr/share/pve-microvm/MicroVM.pm "$MICROVM_MODULE"
+        atomic_copy_file /usr/share/pve-microvm/MicroVM.pm "$MICROVM_MODULE" 644
         install_ui
         return 0
     fi
@@ -286,10 +499,11 @@ cmd_apply() {
 
     # BlockJob was added after many installations already had Machine/QS
     # patches. Track its provenance independently; never bless legacy originals.
+    local backup_copies=()
     local fresh_block_job=0
     if ! grep -q "pve-microvm: unversioned microvm uses -drive" "$BLOCK_JOB_PM"; then
         if ! grep -qF "\$machine_type ne 'microvm'" "$BLOCK_JOB_PM"; then
-            cp -a "$BLOCK_JOB_PM" "$BACKUP_DIR/BlockJob.pm.orig"
+            backup_copies+=("$BLOCK_JOB_PM" "$BACKUP_DIR/BlockJob.pm.orig" "")
             fresh_block_job=1
         else
             rm -f "$BACKUP_DIR/blockjob.sha256"
@@ -298,7 +512,7 @@ cmd_apply() {
 
     local fresh_blockdev=0
     if ! grep -q 'pve-microvm:' "$BLOCKDEV_PM"; then
-        cp -a "$BLOCKDEV_PM" "$BACKUP_DIR/Blockdev.pm.orig"
+        backup_copies+=("$BLOCKDEV_PM" "$BACKUP_DIR/Blockdev.pm.orig" "")
         fresh_blockdev=1
     fi
 
@@ -311,10 +525,12 @@ cmd_apply() {
         && ! grep -q 'pve-microvm:' "$MACHINE_PM"; then
         fresh_originals=1
         log "backing up originals to $BACKUP_DIR"
-        cp -a "$MACHINE_PM" "$BACKUP_DIR/Machine.pm.orig"
-        cp -a "$QEMU_SERVER_PM" "$BACKUP_DIR/QemuServer.pm.orig"
+        backup_copies+=("$MACHINE_PM" "$BACKUP_DIR/Machine.pm.orig" "" "$QEMU_SERVER_PM" "$BACKUP_DIR/QemuServer.pm.orig" "")
     else
         log "existing patch markers found (use=$use_count, delegate=$check_count); preserving backups and normalising"
+    fi
+    if [ "${#backup_copies[@]}" -gt 0 ]; then
+        atomic_copy_files "${backup_copies[@]}"
     fi
 
     # ── Patch Machine.pm ─────────────────────────────────────────
@@ -324,7 +540,7 @@ cmd_apply() {
 
     # ── Install MicroVM.pm ───────────────────────────────────────
     log "installing MicroVM.pm module"
-    install -m 644 /usr/share/pve-microvm/MicroVM.pm "$MICROVM_MODULE"
+    atomic_copy_file /usr/share/pve-microvm/MicroVM.pm "$MICROVM_MODULE" 644
 
     # ── Patch QemuServer.pm ──────────────────────────────────────
     log "patching QemuServer.pm"
@@ -359,27 +575,48 @@ cmd_apply() {
     log "patches applied successfully"
 }
 
+index_has_microvm_script() {
+    python3 -S -c "$PVE_MICROVM_ATOMIC_HELPER
+import sys
+with open(sys.argv[1]) as f:
+    content = f.read()
+raise SystemExit(0 if has_microvm_script_tag(content) else 1)" "$INDEX_TPL"
+}
+
 install_ui() {
-    if [ -d "$PVE_CSS_DIR" ]; then
-        log "installing microvm CSS"
-        install -m 644 /usr/share/pve-microvm/ui/pve-microvm.css "$PVE_CSS_DIR/pve-microvm.css"
-    fi
+    [ -d "$PVE_CSS_DIR" ] && log "installing microvm CSS"
+    [ -d "$PVE_JS_DIR" ] && log "installing microvm JS"
+    python3 -S - "$PVE_CSS_DIR" "$PVE_JS_DIR" "$INDEX_TPL" "$BACKUP_DIR" <<'INSTALLUIPY'
+import os
+import sys
 
-    if [ -d "$PVE_JS_DIR" ]; then
-        log "installing microvm JS"
-        install -m 644 /usr/share/pve-microvm/ui/pve-microvm.js "$PVE_JS_DIR/pve-microvm.js"
-    fi
-
-    if [ -f "$INDEX_TPL" ]; then
-        if ! grep -q 'pve-microvm.js' "$INDEX_TPL"; then
-            log "injecting microvm JS into index.html.tpl"
-            cp -a "$INDEX_TPL" "$BACKUP_DIR/index.html.tpl.orig"
-            sed -i '/<\/head>/i \    <script type="text/javascript" src="/pve2/js/pve-microvm.js"><\/script>' "$INDEX_TPL"
-        fi
-    fi
+css_dir, js_dir, index_tpl, backup_dir = sys.argv[1:5]
+exec(os.environ["PVE_MICROVM_ATOMIC_HELPER"])
+if os.path.isdir(css_dir):
+    atomic_copy_file("/usr/share/pve-microvm/ui/pve-microvm.css", os.path.join(css_dir, "pve-microvm.css"), 0o644)
+if os.path.isdir(js_dir):
+    atomic_copy_file("/usr/share/pve-microvm/ui/pve-microvm.js", os.path.join(js_dir, "pve-microvm.js"), 0o644)
+if os.path.isfile(index_tpl):
+    with open(index_tpl) as f:
+        content = f.read()
+    if not has_microvm_script_tag(content):
+        if "</head>" not in content:
+            raise SystemExit(f"index.html.tpl has no </head> insertion anchor: {index_tpl}")
+        print("pve-microvm: injecting microvm JS into index.html.tpl")
+        atomic_copy_file(index_tpl, os.path.join(backup_dir, "index.html.tpl.orig"))
+        marker = '    <script type="text/javascript" src="/pve2/js/pve-microvm.js"></script>\n'
+        atomic_write(index_tpl, content.replace("</head>", marker + "</head>", 1))
+INSTALLUIPY
 }
 
 cmd_revert() {
+    local lock_file lock_dir
+    lock_file="${LOCK_FILE:-$(dirname "$STAMP")/.patch.lock}"
+    lock_dir=$(dirname "$lock_file")
+    mkdir -p "$lock_dir"
+    exec 9>"$lock_file"
+    flock -x 9
+
     if [ ! -f "$STAMP" ]; then
         log "patches not applied (no stamp), skipping"
         return 0
@@ -402,13 +639,32 @@ cmd_revert() {
     sha256sum -c "$BACKUP_DIR/blockdev.sha256" >/dev/null 2>&1 \
         || die "Blockdev.pm or its original changed; refusing stale restore"
 
-    [ -f "$BACKUP_DIR/Machine.pm.orig" ] && cp -a "$BACKUP_DIR/Machine.pm.orig" "$MACHINE_PM" && log "restored Machine.pm"
-    [ -f "$BACKUP_DIR/QemuServer.pm.orig" ] && cp -a "$BACKUP_DIR/QemuServer.pm.orig" "$QEMU_SERVER_PM" && log "restored QemuServer.pm"
-    cp -a "$BACKUP_DIR/BlockJob.pm.orig" "$BLOCK_JOB_PM"
-    cp -a "$BACKUP_DIR/Blockdev.pm.orig" "$BLOCKDEV_PM"
-    if [ -f "$INDEX_TPL" ]; then
-        sed -i '\|^[[:space:]]*<script\( type="text/javascript"\)\? src="/pve2/js/pve-microvm.js"></script>[[:space:]]*$|d' "$INDEX_TPL"
-    fi && log "restored index.html.tpl"
+    python3 -S - "$BACKUP_DIR" "$MACHINE_PM" "$QEMU_SERVER_PM" "$BLOCK_JOB_PM" "$BLOCKDEV_PM" "$INDEX_TPL" <<'ATOMICREVERT'
+import os
+import sys
+
+backup_dir, machine_pm, qs_pm, blockjob_pm, blockdev_pm, index_tpl = sys.argv[1:7]
+helper = os.environ.get("PVE_MICROVM_ATOMIC_HELPER")
+if helper is None:
+    import pathlib
+    source = pathlib.Path("tools/pve-microvm-patch").read_text()
+    helper = source.split("PVE_MICROVM_ATOMIC_HELPER=\"$(cat <<'PVEATOMICPY'\n", 1)[1].split("\nPVEATOMICPY\n)\"", 1)[0]
+exec(helper)
+for orig_name, target in (
+    ("Machine.pm.orig", machine_pm),
+    ("QemuServer.pm.orig", qs_pm),
+    ("BlockJob.pm.orig", blockjob_pm),
+    ("Blockdev.pm.orig", blockdev_pm),
+):
+    atomic_copy_file(os.path.join(backup_dir, orig_name), target)
+if os.path.isfile(index_tpl):
+    with open(index_tpl) as f:
+        text = f.read()
+    atomic_write(index_tpl, remove_microvm_script_tags(text))
+ATOMICREVERT
+    log "restored Machine.pm"
+    log "restored QemuServer.pm"
+    [ -f "$INDEX_TPL" ] && log "restored index.html.tpl"
 
     rm -f "$MICROVM_MODULE"
     rm -f "$PVE_CSS_DIR/pve-microvm.css" 2>/dev/null
@@ -420,9 +676,16 @@ cmd_revert() {
 }
 
 cmd_status() {
-    if [ -f "$STAMP" ] && grep -q "PVE::QemuServer::MicroVM" "$QEMU_SERVER_PM" 2>/dev/null \
+    if [ -f "$STAMP" ] && [ -f "$MICROVM_MODULE" ] \
+        && grep -q "pve-microvm: delegate to microvm command builder" "$QEMU_SERVER_PM" 2>/dev/null \
+        && grep -q "pve-microvm: microvm doesn't use +pveN versioning" "$MACHINE_PM" 2>/dev/null \
         && grep -q "pve-microvm: unversioned microvm uses -drive" "$BLOCK_JOB_PM" 2>/dev/null \
-        && grep -q "pve-microvm: resolve anonymous virtio disks" "$BLOCKDEV_PM" 2>/dev/null; then
+        && grep -q "pve-microvm: resolve anonymous virtio disks" "$BLOCKDEV_PM" 2>/dev/null \
+        && { ! grep -q '^    balloon => {$' "$QEMU_SERVER_PM" \
+            || grep -q 'pve-microvm: register virtio-mem schema' "$QEMU_SERVER_PM"; } \
+        && { [ ! -d "$PVE_CSS_DIR" ] || [ -f "$PVE_CSS_DIR/pve-microvm.css" ]; } \
+        && { [ ! -d "$PVE_JS_DIR" ] || [ -f "$PVE_JS_DIR/pve-microvm.js" ]; } \
+        && { [ ! -f "$INDEX_TPL" ] || index_has_microvm_script; }; then
         echo "applied ($(cat "$STAMP"))"
     else
         echo "not applied"

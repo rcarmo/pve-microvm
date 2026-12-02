@@ -10,6 +10,7 @@ use PVE::QemuServer::Network;
 use PVE::QemuServer::Agent;
 use PVE::Storage;
 use PVE::Tools qw(run_command);
+use Text::ParseWords ();
 
 use base 'Exporter';
 our @EXPORT_OK = qw(is_microvm microvm_config_to_command microvm_validate_config);
@@ -21,17 +22,18 @@ PVE::QemuServer::MicroVM - QEMU microvm machine type support for Proxmox VE
 =head1 DESCRIPTION
 
 Provides command-line generation and config validation for QEMU's microvm
-machine type. microvm guests use virtio-mmio devices instead of PCI, have
-no VGA/ACPI/USB, and boot via direct kernel loading.
+machine type. Linux guests use virtio-*-pci-non-transitional devices on the
+machine's PCIe bus, while NetBSD guests use virtio-mmio-compatible devices.
+Guests have no display, USB, or UEFI, and boot via direct kernel loading.
 
 =cut
 
-# Features that are NOT supported on microvm — error if explicitly set
-my @UNSUPPORTED_OPTIONS = qw(
-    bios tablet audio0 hostpci0 hostpci1 hostpci2 hostpci3
-    usb0 usb1 usb2 usb3 usb4 usb5 usb6 usb7 usb8 usb9
-    tpmstate0 efidisk0 rng0 parallel0 parallel1 parallel2
-);
+our $RUNTIME_DIR = '/var/run/pve-microvm';
+our $SHIPPED_INITRD = '/usr/share/pve-microvm/initrd';
+
+# Features that are NOT supported on microvm — error if explicitly set.
+my @UNSUPPORTED_OPTIONS = qw(bios tablet spice_enhancements ivshmem);
+my $UNSUPPORTED_DEVICE_RE = qr/^(?:hostpci|usb|parallel|audio|efidisk|tpmstate|rng)\d*$/;
 
 # Options silently ignored on microvm (auto-set by qm create, harmless)
 my @IGNORED_OPTIONS = qw(
@@ -64,14 +66,28 @@ Dies if the configuration contains options incompatible with microvm.
 
 =cut
 
+sub _parse_qemu_args {
+    my ($args_str) = @_;
+
+    die "unable to parse args: empty args string\n"
+        if !defined($args_str) || $args_str eq '';
+    my @args = eval { Text::ParseWords::parse_line('\\s+', 0, $args_str) };
+    die "unable to parse args: unterminated quote\n" if $@ || !@args;
+    die "unable to parse args: empty argument token\n"
+        if grep { !defined($_) || $_ eq '' } @args;
+    return @args;
+}
+
 sub microvm_validate_config {
     my ($conf) = @_;
 
-    return if !is_microvm($conf);
+    return [] if !is_microvm($conf);
 
-    for my $opt (@UNSUPPORTED_OPTIONS) {
+    for my $opt (keys %$conf) {
+        next if !defined($conf->{$opt});
         die "option '$opt' is not supported with microvm machine type\n"
-            if defined($conf->{$opt});
+            if (grep { $_ eq $opt } @UNSUPPORTED_OPTIONS)
+                || $opt =~ $UNSUPPORTED_DEVICE_RE;
     }
 
     # VGA: only serial redirect or none is allowed (no actual VGA hardware)
@@ -83,20 +99,51 @@ sub microvm_validate_config {
         }
     }
 
-    # Silently strip options that qm create auto-sets but microvm doesn't use
-    for my $opt (@IGNORED_OPTIONS) {
-        delete $conf->{$opt} if defined($conf->{$opt});
+    # vmgenid and smbios1 are intentionally ignored. serial0 is emitted
+    # unconditionally by the command builder, so validation must not mutate
+    # the caller's configuration to represent those facts.
+
+    if (defined($conf->{'virtio-mem'})) {
+        my $virtio_mem = $conf->{'virtio-mem'};
+        die "virtio-mem must be a non-negative integer\n"
+            if $virtio_mem !~ /\A\d+\z/;
+        if ($virtio_mem > 0) {
+            die "virtio-mem must be aligned to 2 MiB blocks\n"
+                if $virtio_mem % 2 != 0;
+            my $base_memory = ($conf->{memory} || 512) - $virtio_mem;
+            die "virtio-mem leaves less than 256 MiB of base memory\n"
+                if $base_memory < 256;
+        }
     }
 
-    # Ensure serial0 is set so `qm terminal` can find the serial interface
-    $conf->{serial0} = 'socket' if !defined($conf->{serial0});
-
-
-    # microvm requires a kernel specified in args
+    my @args = _parse_qemu_args($conf->{args});
+    my ($kernel_index) = grep {
+        $args[$_] eq '-kernel'
+            && defined($args[$_ + 1])
+            && length($args[$_ + 1])
+            && $args[$_ + 1] !~ /^-/
+    } 0 .. $#args;
     die "microvm requires a kernel — set 'args: -kernel /path/to/vmlinuz' in VM config\n"
-        if !$conf->{args} || $conf->{args} !~ m/-kernel/;
+        if !defined($kernel_index);
+    my $kernel_arg = $args[$kernel_index + 1];
+    my $is_netbsd = $kernel_arg =~ m/netbsd/i ? 1 : 0;
 
-    return;
+    if ($is_netbsd && ($conf->{'virtio-mem'} || 0) > 0) {
+        die "virtio-mem requires PCIe and is not supported with NetBSD virtio-mmio guests\n";
+    }
+
+    my $has_initrd = grep { $_ eq '-initrd' } @args;
+    if ($kernel_arg eq '/usr/share/pve-microvm/vmlinuz' && !$has_initrd && -f $SHIPPED_INITRD) {
+        splice(@args, $kernel_index + 2, 0, '-initrd', $SHIPPED_INITRD);
+        for (my $i = 0; $i + 1 < @args; $i++) {
+            next if $args[$i] ne '-append';
+            if ($args[$i + 1] !~ /(?:\A|\s)rdinit=/ && $args[$i + 1] =~ /console=ttyS0/) {
+                $args[$i + 1] =~ s/console=ttyS0/rdinit=\/init console=ttyS0/;
+            }
+        }
+    }
+
+    return (\@args, $is_netbsd);
 }
 
 =head2 microvm_config_to_command($storecfg, $vmid, $conf, $defaults, $options)
@@ -129,7 +176,7 @@ sub microvm_config_to_command {
     my ($forcemachine, $forcecpu) =
         $options->@{qw(force-machine force-cpu)};
 
-    microvm_validate_config($conf);
+    my ($kernel_args, $is_netbsd) = microvm_validate_config($conf);
 
     my $cmd = [];
     my $vollist = [];
@@ -147,11 +194,10 @@ sub microvm_config_to_command {
     push @$cmd, '-id', $vmid;
 
     my $vmname = $conf->{name} || "vm$vmid";
-    push @$cmd, '-name', "$vmname,debug-threads=on";
+    $vmname =~ s/,/,,/g;
+    push @$cmd, '-name', "guest=$vmname,debug-threads=on";
 
-    # microvm machine type with minimal features enabled
-    # Detect if using a NetBSD/SmolBSD kernel (uses virtio-mmio, not PCIe)
-    my $is_netbsd = ($conf->{args} && $conf->{args} =~ m|netbsd|i) ? 1 : 0;
+    # microvm machine type with minimal features enabled.
 
     # isa-serial=on  — needed for serial console
     # rtc=on         — needed for timekeeping
@@ -214,6 +260,94 @@ sub microvm_config_to_command {
 
     if ($forcecpu) {
         push @$cmd, '-cpu', $forcecpu;
+    } elsif (defined($conf->{cpu}) && length($conf->{cpu})) {
+        my @parts = split(/,/, $conf->{cpu}, -1);
+        my $model;
+        my @flags;
+        my ($hidden_overridden, $vendor_overridden) = (0, 0);
+        for my $part (@parts) {
+            if ($part =~ /\Acputype=(.*)\z/) {
+                die "invalid cpu option 'duplicate cputype'\n" if defined($model);
+                $model = $1;
+            } elsif ($part =~ /\Aflags=(.*)\z/) {
+                for my $flag (split(/;/, $1, -1)) {
+                    die "invalid cpu flag '$flag'\n"
+                        if $flag !~ /\A[+-][A-Za-z0-9_.-]+\z/;
+                    push @flags, $flag;
+                }
+            } elsif ($part =~ /\Ahidden=1\z/) {
+                $hidden_overridden = 1;
+                push @flags, 'kvm=off';
+            } elsif ($part =~ /\Ahidden=0\z/) {
+                $hidden_overridden = 1;
+                # The CPU default exposes KVM state; no QEMU override is needed.
+            } elsif ($part =~ /\Ahv-vendor-id=([A-Za-z0-9_-]{1,12})\z/) {
+                $vendor_overridden = 1;
+                push @flags, "hv-vendor-id=$1";
+            } elsif ($part eq 'phys-bits=host') {
+                push @flags, 'host-phys-bits=on';
+            } elsif ($part =~ /\Aphys-bits=(\d+)\z/ && $1 >= 8 && $1 <= 64) {
+                push @flags, "phys-bits=$1";
+            } elsif ($part =~ /\Aguest-phys-bits=(\d+)\z/ && $1 >= 32 && $1 <= 64) {
+                push @flags, "guest-phys-bits=$1";
+            } elsif ($part =~ /\A[A-Za-z0-9_.-]+\z/ && !defined($model)) {
+                $model = $part;
+            } else {
+                die "invalid cpu option '$part'\n";
+            }
+        }
+        if (!defined($model)) {
+            $model = $kvm ? 'host' : 'kvm64';
+            unshift @flags, '+invtsc' if $kvm && $is_netbsd;
+        }
+        my %alias = (
+            'x86-64-v2' => ['qemu64', qw(+popcnt +pni +sse4.1 +sse4.2 +ssse3)],
+            'x86-64-v2-AES' => ['qemu64', qw(+aes +popcnt +pni +sse4.1 +sse4.2 +ssse3)],
+            'x86-64-v3' => ['qemu64', qw(+aes +popcnt +pni +sse4.1 +sse4.2 +ssse3
+                +avx +avx2 +bmi1 +bmi2 +f16c +fma +abm +movbe +xsave)],
+            'x86-64-v4' => ['qemu64', qw(+aes +popcnt +pni +sse4.1 +sse4.2 +ssse3
+                +avx +avx2 +bmi1 +bmi2 +f16c +fma +abm +movbe +xsave
+                +avx512f +avx512bw +avx512cd +avx512dq +avx512vl)],
+            'Icelake-Client' => ['Icelake-Server'],
+            'Icelake-Client-noTSX' => ['Icelake-Server-noTSX'],
+        );
+        if (exists($alias{$model})) {
+            my ($reported_model, @model_flags) = @{$alias{$model}};
+            $model = $reported_model;
+            unshift @flags, @model_flags;
+        }
+        if ($model =~ /\Acustom-(.+)\z/) {
+            my $cpu_config = 'PVE::QemuServer::CPUConfig';
+            if ($cpu_config->can('get_custom_model')) {
+                my $resolve = $cpu_config->can('get_custom_model');
+                my $resolved = eval { $resolve->($model) };
+                die "unable to resolve custom CPU '$model': $@" if $@;
+                if (ref($resolved) eq 'HASH') {
+                    my @resolved_flags = split(/;/, $resolved->{flags} // '', -1);
+                    for my $flag (@resolved_flags) {
+                        next if $flag eq '';
+                        die "invalid custom CPU flag '$flag'\n"
+                            if $flag !~ /\A[+-][A-Za-z0-9_.-]+\z/;
+                    }
+                    @resolved_flags = grep { length($_) } @resolved_flags;
+                    push @resolved_flags, 'kvm=off'
+                        if $resolved->{hidden} && !$hidden_overridden;
+                    push @resolved_flags, "hv-vendor-id=$resolved->{'hv-vendor-id'}"
+                        if defined($resolved->{'hv-vendor-id'}) && !$vendor_overridden;
+                    unshift @flags, @resolved_flags;
+                    $model = $resolved->{'reported-model'} // 'kvm64';
+                } elsif (defined($resolved) && !ref($resolved)) {
+                    $model = $resolved;
+                } else {
+                    die "unable to resolve custom CPU model '$model'\n";
+                }
+            } else {
+                die "custom CPU model '$model' is not available: PVE CPUConfig resolver is not loaded\n";
+            }
+        }
+        die "invalid cpu model '$model'\n"
+            if !defined($model) || $model !~ /\A[A-Za-z0-9_.-]+\z/;
+        push @$cmd, '-cpu', $model . join('', map { ",$_" } @flags);
     } elsif ($kvm && $is_netbsd) {
         push @$cmd, '-cpu', 'host,+invtsc';  # invariant TSC: 10x faster boot
     } elsif ($kvm) {
@@ -222,19 +356,31 @@ sub microvm_config_to_command {
 
     # ── Memory ───────────────────────────────────────────────────
     my $memory = $conf->{memory} || 512;
+    die "runtime directory $RUNTIME_DIR must not be a symbolic link\n"
+        if -l $RUNTIME_DIR;
+    my $virtiofs_socket = "$RUNTIME_DIR/${vmid}-virtiofs.sock";
+    my $has_virtiofs = !-l $virtiofs_socket && -S $virtiofs_socket ? 1 : 0;
+    if ($is_netbsd && $has_virtiofs) {
+        die "9p/virtiofs require PCIe and are unsupported in NetBSD mode\n";
+    }
     # PVE balloon target ($conf->{balloon}) is applied post-start via QMP by
-    # pvestatd's balloon controller -- no action needed here.  # PVE balloon target (min memory)
+    # pvestatd's balloon controller; no command-line action is needed here.
     my $virtio_mem_size = $conf->{'virtio-mem'};  # optional: virtio-mem hotplug pool in MB
+    my $base_memory = defined($virtio_mem_size) && $virtio_mem_size > 0
+        ? $memory - $virtio_mem_size : $memory;
 
     if (defined($virtio_mem_size) && $virtio_mem_size > 0) {
         # virtio-mem: base memory is fixed, extra pool is hot-pluggable.
-        # Total guest-visible max = $memory, base = $memory - $virtio_mem_size.
-        my $base = $memory - $virtio_mem_size;
-        $base = 256 if $base < 256;  # floor: 256 MB base
+        # Total guest-visible max = $memory.
         my $maxmem = $memory;
-        push @$cmd, '-m', "${base}M,slots=1,maxmem=${maxmem}M";
-        # Memory backend for the virtio-mem region
-        push @$cmd, '-object', "memory-backend-ram,id=vmem0,size=${virtio_mem_size}M";
+        push @$cmd, '-m', "${base_memory}M,slots=1,maxmem=${maxmem}M";
+        # Memory backend for the virtio-mem region. A memfd-backed virtiofs
+        # configuration requires shared backing for the hotplug pool too.
+        if ($has_virtiofs) {
+            push @$cmd, '-object', "memory-backend-memfd,id=vmem0,size=${virtio_mem_size}M,share=on";
+        } else {
+            push @$cmd, '-object', "memory-backend-ram,id=vmem0,size=${virtio_mem_size}M";
+        }
         push @$cmd, '-device', "virtio-mem-pci,id=vmem0,memdev=vmem0,node=0,requested-size=0";
     } else {
         push @$cmd, '-m', "${memory}M";
@@ -245,7 +391,7 @@ sub microvm_config_to_command {
     # host via MADV_FREE automatically) and deflate-on-oom (guest reclaims
     # ballooned pages under memory pressure instead of OOM-killing).
     my @balloon_flags = (
-        'virtio-balloon-pci-non-transitional',
+        $is_netbsd ? 'virtio-balloon-device' : 'virtio-balloon-pci-non-transitional',
         'id=balloon0',
         'free-page-reporting=on',
         'deflate-on-oom=on',
@@ -286,8 +432,19 @@ sub microvm_config_to_command {
     #   ZFS         → /dev/zvol/<pool>/vm-<vmid>-disk-0       (raw block)
     #   Ceph/RBD    → rbd:<pool>/vm-<vmid>-disk-0             (librbd)
     #   NFS/CIFS    → /mnt/pve/<store>/images/<vmid>/...      (file)
-    for my $ds (sort { ($a =~ /scsi0/) ? -1 : ($b =~ /scsi0/) ? 1 : $a cmp $b }
-                grep { /^(scsi|virtio|ide|sata)\d+$/ } keys %$conf) {
+    my %bus_rank = (scsi => 0, virtio => 1, sata => 2, ide => 3);
+    my @drive_keys = sort {
+        my $root_rank = ($a eq 'scsi0' && $b ne 'scsi0') ? -1
+            : ($b eq 'scsi0' && $a ne 'scsi0') ? 1 : 0;
+        if ($root_rank) {
+            $root_rank;
+        } else {
+            my ($a_bus, $a_index) = $a =~ /\A([a-z]+)(\d+)\z/;
+            my ($b_bus, $b_index) = $b =~ /\A([a-z]+)(\d+)\z/;
+            ($bus_rank{$a_bus} <=> $bus_rank{$b_bus}) || ($a_index <=> $b_index);
+        }
+    } grep { /^(scsi|virtio|ide|sata)\d+$/ } keys %$conf;
+    for my $ds (@drive_keys) {
         next if !$conf->{$ds};
         next if $ds =~ m/^(efidisk|tpmstate)/;
 
@@ -326,13 +483,16 @@ sub microvm_config_to_command {
             );
         }
 
-        # Build -drive line
+        # Build -drive line. QEMU escapes literal commas in option values by
+        # doubling them; this is applied after storage-path decisions above.
+        my $qemu_path = $path;
+        $qemu_path =~ s/,/,,/g;
         my $drive_cmd;
         if ($is_rbd) {
             # RBD uses its own driver, path is the rbd: URI
-            $drive_cmd = "file=$path,id=drive-$ds,if=none,format=rbd";
+            $drive_cmd = "file=$qemu_path,id=drive-$ds,if=none,format=rbd";
         } else {
-            $drive_cmd = "file=$path,id=drive-$ds,if=none";
+            $drive_cmd = "file=$qemu_path,id=drive-$ds,if=none";
             $drive_cmd .= ",format=$format" if $format;
         }
 
@@ -406,71 +566,63 @@ sub microvm_config_to_command {
     # without requiring networking. CID is vmid + 1000 to avoid conflicts.
     # Guest uses: socat - VSOCK-CONNECT:2:<port>  (CID 2 = host)
     # Host uses:  socat - VSOCK-CONNECT:<cid>:<port>
-    if (-e '/dev/vhost-vsock') {
+    if (!$is_netbsd && -e '/dev/vhost-vsock') {
         my $cid = $vmid + 1000;  # unique CID per VM
         push @$cmd, '-device', "vhost-vsock-pci-non-transitional,guest-cid=$cid";
     }
 
     # ── 9p filesystem sharing (QEMU built-in, no daemon needed) ────
-    # Check for 9p share config: /var/run/pve-microvm/<vmid>-9p.conf
+    # Check for the per-VM 9p share config below $RUNTIME_DIR.
     # Each line: <tag> <host-path> [security_model]
     # Guest mounts with: mount -t 9p <tag> /mnt/<tag> -o trans=virtio,version=9p2000.L
-    my $ninep_conf = "/var/run/pve-microvm/${vmid}-9p.conf";
-    if (-f $ninep_conf) {
+    my $ninep_conf = "$RUNTIME_DIR/${vmid}-9p.conf";
+    if (-f $ninep_conf || -l $ninep_conf) {
+        die "9p/virtiofs require PCIe and are unsupported in NetBSD mode\n" if $is_netbsd;
+        die "9p config $ninep_conf must not be a symbolic link\n" if -l $ninep_conf;
         my $ninep_id = 0;
-        open(my $fh, '<', $ninep_conf) or warn "Cannot read $ninep_conf: $!";
+        my %seen_tag;
+        open(my $fh, '<', $ninep_conf) or die "Cannot read $ninep_conf: $!\n";
         while (my $line = <$fh>) {
             chomp $line;
             next if $line =~ /^\s*#/ || $line =~ /^\s*$/;
-            my ($tag, $path, $secmodel) = split(/\s+/, $line, 3);
+            my ($tag, $path, $secmodel) =
+                $line =~ /\A\s*(\S+)\s+(\S+)(?:\s+(\S+))?\s*\z/;
             $secmodel //= 'mapped-xattr';
-            next unless $tag && $path && -d $path;
-            push @$cmd, '-fsdev', "local,id=fsdev${ninep_id},path=${path},security_model=${secmodel}";
+            if (defined($tag) && length($tag) > 31) {
+                die "invalid 9p mount tag '$tag': must be 1-31 characters\n";
+            }
+            if (!defined($tag)
+                || $tag !~ /\A[A-Za-z0-9_.-]{1,31}\z/
+                || $secmodel !~ /\A(?:mapped(?:-xattr|-file)?|passthrough|none)\z/
+                || $path !~ m{\A/\S*\z}
+                || $path =~ /[\x00-\x1f\x7f]/
+                || !-d $path) {
+                warn "Skipping malformed 9p share line in $ninep_conf: $line\n";
+                next;
+            }
+            die "duplicate 9p mount tag '$tag'\n" if $seen_tag{$tag}++;
+            my $qemu_path = $path;
+            $qemu_path =~ s/,/,,/g;
+            push @$cmd, '-fsdev', "local,id=fsdev${ninep_id},path=${qemu_path},security_model=${secmodel}";
             push @$cmd, '-device', "virtio-9p-pci-non-transitional,fsdev=fsdev${ninep_id},mount_tag=${tag}";
             $ninep_id++;
         }
-        close($fh);
+        close($fh) or die "Cannot close $ninep_conf: $!\n";
     }
 
     # ── virtiofs (shared host directories via virtiofsd) ──────────
     # Higher performance than 9p but requires virtiofsd daemon.
     # Guest mounts with: mount -t virtiofs shared /mnt/shared
-    my $virtiofs_socket = "/var/run/pve-microvm/${vmid}-virtiofs.sock";
-    if (-S $virtiofs_socket) {
+    if ($has_virtiofs) {
         push @$cmd, '-chardev', "socket,id=virtiofs0,path=$virtiofs_socket";
         push @$cmd, '-device', 'vhost-user-fs-pci,queue-size=1024,chardev=virtiofs0,tag=shared';
-        push @$cmd, '-object', 'memory-backend-memfd,id=mem,size=' . ($conf->{memory} || 512) . 'M,share=on';
+        push @$cmd, '-object', "memory-backend-memfd,id=mem,size=${base_memory}M,share=on";
         push @$cmd, '-numa', 'node,memdev=mem';
     }
 
-    # ── Kernel / initrd / cmdline ────────────────────────────────
-    # Passed through from the args config option.
-    # Expected format:
-    #   args: -kernel /path/to/vmlinuz -append "console=ttyS0 root=/dev/vda rw" [-initrd /path/to/initrd]
-    # Must handle quoted strings properly (e.g. -append "..." is one argument).
-    if ($conf->{args}) {
-        my $args_str = $conf->{args};
-
-        # Auto-inject initrd if using shipped kernel and no -initrd specified
-        if ($args_str =~ m|-kernel /usr/share/pve-microvm/vmlinuz| && $args_str !~ m|-initrd|) {
-            if (-f '/usr/share/pve-microvm/initrd') {
-                $args_str =~ s|(-kernel /usr/share/pve-microvm/vmlinuz)|$1 -initrd /usr/share/pve-microvm/initrd|;
-                # Also inject rdinit=/init if not present
-                if ($args_str !~ m|rdinit=|) {
-                    $args_str =~ s|console=ttyS0|rdinit=/init console=ttyS0|;
-                }
-            }
-        }
-
-        # Parse respecting double-quoted strings
-        my @args;
-        while ($args_str =~ /\G\s*("[^"]*"|\S+)/g) {
-            my $arg = $1;
-            $arg =~ s/^"(.*)"$/$1/;  # strip outer quotes
-            push @args, $arg;
-        }
-        push @$cmd, @args;
-    }
+    # Kernel/initrd/cmdline arguments are parsed and normalized during
+    # validation, then appended exactly once here.
+    push @$cmd, @$kernel_args;
 
     return wantarray ? ($cmd, $vollist) : $cmd;
 }
@@ -497,8 +649,8 @@ Create a microvm guest:
 - No PCI passthrough
 - No USB devices
 - No UEFI/Secure Boot
-- No ACPI (use QMP for shutdown)
-- Direct kernel boot only (no BIOS)
-- CD-ROM drives are ignored
+- No ACPI on NetBSD guests; Linux guests use ACPI with the PCIe microvm profile
+- Direct kernel boot only (no UEFI firmware boot)
+- Optical and cloud-init drives are exposed read-only through virtio-blk
 
 =cut
