@@ -43,6 +43,44 @@ die "storage '$store' is not active on this node\n" unless $info && $info->{enab
 STORAGECHECK
 }
 
+pve_microvm_verify_imported_disk() {
+    local store=$1 vmid=$2 volid=$3
+    perl - "$store" "$vmid" "$volid" <<'IMPORTCHECK'
+use strict;
+use warnings;
+use PVE::Storage;
+my ($store, $vmid, $volid) = @ARGV;
+my $cfg = PVE::Storage::config();
+my ($sid) = PVE::Storage::parse_volume_id($volid);
+die "imported volume is on unexpected storage\n" unless $sid eq $store;
+my ($type, undef, $owner, undef, undef, undef, $format) = PVE::Storage::parse_volname($cfg, $volid);
+my $is_vm_disk = defined($type) && ($type eq 'vm-vol' || $type eq 'images');
+die "imported volume is not a disk owned by this VM\n" unless $is_vm_disk && defined($owner) && $owner == $vmid;
+my $scfg = PVE::Storage::storage_config($cfg, $sid);
+# qm importdisk deactivates the volume. LVM qcow2 size lookup needs a
+# device to read the qcow2 metadata, while raw LVM uses LV metadata.
+my $path = $scfg->{type} eq 'lvm' && ($format // '') eq 'qcow2'
+    ? PVE::Storage::path($cfg, $volid) : undef;
+my $needs_activation = defined($path) && !-b $path;
+my $activated;
+my $verified = eval {
+    if ($needs_activation) {
+        PVE::Storage::activate_volumes($cfg, [$volid]);
+        $activated = 1;
+    }
+    my $size = PVE::Storage::volume_size_info($cfg, $volid);
+    die "imported backing volume is missing or empty\n" unless defined($size) && $size > 0;
+    1;
+};
+my $verify_error = $@;
+if ($activated || ($needs_activation && -b $path)) {
+    my $deactivated = eval { PVE::Storage::deactivate_volumes($cfg, [$volid]); 1 };
+    die $verify_error . $@ unless $deactivated;
+}
+die $verify_error unless $verified;
+IMPORTCHECK
+}
+
 pve_microvm_import_disk() {
     local vmid=${1:-} store=${2:-} image=${3:-} before after output volid
     pve_microvm_validate_vmid "$vmid" || return 1
@@ -72,20 +110,7 @@ print(added[0])
         printf '%s\n' "$output" >&2
         return 1
     fi
-    perl - "$store" "$vmid" "$volid" <<'IMPORTCHECK' || return 1
-use strict;
-use warnings;
-use PVE::Storage;
-my ($store, $vmid, $volid) = @ARGV;
-my $cfg = PVE::Storage::config();
-my ($sid) = PVE::Storage::parse_volume_id($volid);
-die "imported volume is on unexpected storage\n" unless $sid eq $store;
-my ($type, undef, $owner) = PVE::Storage::parse_volname($cfg, $volid);
-my $is_vm_disk = defined($type) && ($type eq 'vm-vol' || $type eq 'images');
-die "imported volume is not a disk owned by this VM\n" unless $is_vm_disk && defined($owner) && $owner == $vmid;
-my $size = PVE::Storage::volume_size_info($cfg, $volid);
-die "imported backing volume is missing or empty\n" unless defined($size) && $size > 0;
-IMPORTCHECK
+    pve_microvm_verify_imported_disk "$store" "$vmid" "$volid" || return 1
     export PVE_MICROVM_IMPORTED_VOLID=$volid
     printf '%s\n' "$volid"
 }

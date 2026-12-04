@@ -43,14 +43,35 @@ sub parse_volname {
  # Directory storage takes the owner from the directory in the volname.
  my ($owner) = $name =~ m{^(\d+)/};
  ($owner) = $name =~ /^vm-(\d+)/ if !defined($owner);
- return ($ENV{MOCK_TYPE}, $name, $owner);
+ return ($ENV{MOCK_TYPE}, $name, $owner, undef, undef, undef, $ENV{MOCK_FORMAT});
 }
-sub volume_size_info { return $ENV{MOCK_EMPTY} ? 0 : 1048576; }
+sub storage_config { return {type => $ENV{MOCK_PLUGIN}}; }
+sub path { return '/nonexistent/mock-volume'; }
+my $active;
+sub record {
+ open my $log, '>>', $ENV{MOCK_CALLS} or die $!;
+ print {$log} "$_[0]\n";
+}
+sub activate_volumes {
+ record("activate $_[1]->[0]");
+ $active = 1;
+}
+sub deactivate_volumes {
+ record("deactivate $_[1]->[0]");
+ $active = 0;
+}
+sub volume_size_info {
+ die "qcow2 device is inactive\n"
+     if $ENV{MOCK_PLUGIN} eq 'lvm' && $ENV{MOCK_FORMAT} eq 'qcow2' && !$active;
+ die "qcow2 metadata read failed\n" if $ENV{MOCK_READ_ERROR};
+ return $ENV{MOCK_EMPTY} ? 0 : 1048576;
+}
 1;
 ''')
     env = dict(os.environ, PERL5LIB=str(work))
     prefix = r'''
 set -euo pipefail
+source tools/lib/vm-safety.sh
 STORAGE=${MOCK_STORAGE:-pool}
 TEMPLATE_VMID=9000
 PROG=test
@@ -92,12 +113,14 @@ qm() {
 }
 '''
     def run(storage='pool', mode='ok', command='import_template_disk fixture.img --format qcow2',
-            empty=False, volume_type='images'):
+            empty=False, volume_type='images', plugin='dir', disk_format='qcow2',
+            read_error=False):
         calls, state, attached = (work / n for n in ('calls', 'state', 'attached'))
         for p in (calls, state, attached):
             p.unlink(missing_ok=True)
         e = dict(env, MOCK_STORAGE=storage, MOCK_MODE=mode, MOCK_CALLS=str(calls),
-                 MOCK_STATE=str(state), MOCK_ATTACHED=str(attached), MOCK_TYPE=volume_type)
+                 MOCK_STATE=str(state), MOCK_ATTACHED=str(attached), MOCK_TYPE=volume_type,
+                 MOCK_PLUGIN=plugin, MOCK_FORMAT=disk_format, MOCK_READ_ERROR=str(int(read_error)))
         if empty:
             e['MOCK_EMPTY'] = '1'
         result = subprocess.run(['bash', '-c', prefix+helpers+'\n'+command],
@@ -131,6 +154,25 @@ qm() {
     for mode, error in failures.items():
         result, calls = run(mode=mode, command=import_and_attach, volume_type='vm-vol')
         assert result.returncode != 0 and error in result.stderr and 'set ' not in calls, (mode, result.stderr)
+    # Import leaves a new LVM qcow2 disk inactive. Verify both import callers
+    # use the same activation and cleanup around the size check.
+    for command in ('import_template_disk fixture.img',
+                    'pve_microvm_import_disk 9000 pool fixture.img'):
+        result, calls = run(plugin='lvm', command=command)
+        assert result.returncode == 0, result.stderr
+        assert calls.splitlines()[-2:] == [
+            'activate pool:vm-9000-disk-7', 'deactivate pool:vm-9000-disk-7']
+    result, calls = run(plugin='lvm', command=import_and_attach, empty=True)
+    assert result.returncode != 0 and 'missing or empty' in result.stderr
+    assert 'deactivate pool:vm-9000-disk-7' in calls and 'set ' not in calls
+    result, calls = run(plugin='lvm', command=import_and_attach, read_error=True)
+    assert result.returncode != 0 and 'qcow2 metadata read failed' in result.stderr
+    assert 'deactivate pool:vm-9000-disk-7' in calls and 'set ' not in calls
+    result, calls = run(plugin='lvm', mode='other-vm')
+    assert result.returncode != 0 and 'activate ' not in calls
+    for plugin, disk_format in (('lvm', 'raw'), ('dir', 'qcow2')):
+        result, calls = run(plugin=plugin, disk_format=disk_format)
+        assert result.returncode == 0 and 'activate ' not in calls, result.stderr
     result, _ = run(empty=True)
     assert result.returncode != 0 and 'missing or empty' in result.stderr
     result, calls = run(mode='attached',command='import_template_disk fixture.img; attach_template_disk scsi0; test "$IMPORT_VOLID" = pool:vm-9000-disk-7')
