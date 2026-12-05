@@ -1,3 +1,15 @@
+pve-microvm (0.4.7-1) trixie; urgency=medium
+
+  * Verify imported LVM qcow2 disks while temporarily active, after checking
+    storage and VM ownership; share the verifier between import callers (#29).
+  * Preserve pre-existing activation and fail closed on verification or
+    deactivation errors, including partially completed activation.
+  * Add regression coverage for already-active volumes, partial activation
+    failures and combined verification/cleanup errors.
+  * Retain Linux 6.12.113 and the trusted-image preparation requirement.
+
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 05 Dec 2026 13:48:10 +0000
+
 pve-microvm (0.4.6-1) trixie; urgency=medium
 
   * Discover the QEMU guest-agent port by virtio identity, and ship the

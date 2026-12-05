@@ -1,42 +1,52 @@
-# Latest pre-release profiling
+# v0.4.7 pre-release profiling
 
-Workload: `tests/test-guest-agent.py` and `tests/test-vm-safety.py`, run with
-`python3 -S` once per profile type. The full 107-check suite ran separately
-without instrumentation.
+Source: PR #29 at `7925117e314592ad4dfc6c87e541d650b2e34a88`, merged as
+`30d8c7205a91a1719115af697177985a5bf6425d`. The shipped verifier is unchanged
+between these revisions.
 
-Exit codes: CPU run 0; allocation run 0 (zero means success).
+The full local regression suite ran separately without instrumentation:
+**107 passed, 0 failed**. Both actual import callers also passed supplementary
+activation and cleanup fault tests.
 
-Source revision: `9b18dbcf1223dd904880df1afa4504c64ca281c2`.
+## Focused paired captures
 
-Tool version: `valgrind-3.26.0`.
+The actual Perl verifier was extracted without modification and invoked against
+an isolated storage mock. Ten scenarios covered inactive and already-active
+qcow2, raw LVM, directory storage, empty size, metadata errors, activation failure
+before and after device creation, deactivation failure, and combined errors.
+The same 21 assertions passed in separate Callgrind and Memcheck runs.
 
-CPU profiles: 703; allocation profiles: 703.
+Tool: `valgrind-3.22.0`, Perl 5.38 on Linux x86-64.
 
-Callgrind counts executed instructions. Memcheck counts cumulative allocated bytes and objects. The two runs use the same test workload. These counts do not measure elapsed time.
+| Measurement | Result |
+|---|---:|
+| CPU pass exit code | 0 |
+| Allocation pass exit code | 0 |
+| Executed instructions | 171,674,069 |
+| Cumulative allocated bytes | 15,707,374 |
+| Cumulative allocation objects | 75,071 |
+| Bytes still allocated at exit | 7,203,930 |
 
-## Highest instruction counts
+Instruction counts are instrumentation events, not latency samples. The retained
+Perl allocations at exit are not proof of a product leak. This workload includes
+interpreter startup and Test::More and does not measure LVM command execution on
+Proxmox.
 
-* 909862259: `python3 tests/test-vm-safety.py`
-* 866888827: `python3 tests/test-guest-agent.py`
-* 24761793: `bash`
-* 24761668: `bash`
-* 24711657: `bash`
-* 24680278: `bash`
+## Hotspot review and limits
 
-## Largest allocations
+CPU annotation attributes about 94.5% of instructions to `perl_parse`, including
+module compilation; the largest named parser entry is `Perl_yylex`. This is
+startup/test-module cost. The verifier uses one configuration load, checks
+ownership before activation, and performs one size lookup and at most one
+activation/deactivation pair. No repeated product operation requiring a tuning
+change was identified. No product performance improvement is claimed.
 
-* 149498211 / 39246: `python3 tests/test-vm-safety.py`
-* 128286538 / 37732: `python3 tests/test-guest-agent.py`
-* 7011588 / 5756: `sh`
-* 1308075 / 28579: `bash`
-* 1271088 / 30049: `bash`
-* 1269782 / 30350: `bash`
+Allocation annotation could not resolve individual Perl allocation function
+names with this toolchain. Cumulative byte/object totals were present and
+reviewed, but allocation hotspots cannot be attributed to a particular product
+function from this capture.
 
-## Analysis
-
-The two Python test drivers dominate the measured CPU and allocations. The
-largest traced Bash process used about 25 million instructions; the largest
-traced child allocation total was about 7 MB. These are mock-test costs, not
-measurements of Proxmox or guest runtime. The focused run avoids profiling
-unchanged lint and package-compression tools. No further product hotspot was
-identified in this workload. Raw captures were deleted.
+Two broader child-tracing attempts were interrupted during the CPU pass. They
+produced no completed CPU/allocation pair and are excluded from passing
+evidence. The focused paired run above completed. Raw profiles, annotations,
+mock fixtures and disposable logs were deleted after analysis.

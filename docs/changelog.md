@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.7 (2026-12-05)
+
+- Verify imported LVM qcow2 disks while active, after storage and VM ownership
+  checks. Share the verifier between the template builder and common importer
+  ([#29](https://github.com/rcarmo/pve-microvm/pull/29)).
+- Release temporary activation on success and failure. Leave already-active
+  volumes active; report both verification and deactivation errors.
+- Extend tests for partial activation and cleanup failures. Linux remains
+  6.12.113; host-root image preparation still requires a trusted base image.
+
 ## 0.4.6 (2026-12-02)
 
 - Discover the guest-agent port by virtio identity and ship a launcher and unit

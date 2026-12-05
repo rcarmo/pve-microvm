@@ -46,18 +46,27 @@ sub parse_volname {
  return ($ENV{MOCK_TYPE}, $name, $owner, undef, undef, undef, $ENV{MOCK_FORMAT});
 }
 sub storage_config { return {type => $ENV{MOCK_PLUGIN}}; }
-sub path { return '/nonexistent/mock-volume'; }
-my $active;
+our $active = $ENV{MOCK_ACTIVE};
+# Model the block-device file test without creating or touching host devices.
+sub path { return bless {}, 'MockPath'; }
+{
+ package MockPath;
+ use overload '-X' => sub { $PVE::Storage::active },
+     '""' => sub { '/nonexistent/mock-volume' }, fallback => 1;
+}
 sub record {
  open my $log, '>>', $ENV{MOCK_CALLS} or die $!;
  print {$log} "$_[0]\n";
 }
 sub activate_volumes {
  record("activate $_[1]->[0]");
+ die "activation failed before device\n" if $ENV{MOCK_ACT_FAIL} eq 'before';
  $active = 1;
+ die "activation failed after device\n" if $ENV{MOCK_ACT_FAIL} eq 'after';
 }
 sub deactivate_volumes {
  record("deactivate $_[1]->[0]");
+ die "deactivation failed\n" if $ENV{MOCK_DEACT_FAIL};
  $active = 0;
 }
 sub volume_size_info {
@@ -114,13 +123,15 @@ qm() {
 '''
     def run(storage='pool', mode='ok', command='import_template_disk fixture.img --format qcow2',
             empty=False, volume_type='images', plugin='dir', disk_format='qcow2',
-            read_error=False):
+            read_error=False, active=False, act_fail='', deact_fail=False):
         calls, state, attached = (work / n for n in ('calls', 'state', 'attached'))
         for p in (calls, state, attached):
             p.unlink(missing_ok=True)
         e = dict(env, MOCK_STORAGE=storage, MOCK_MODE=mode, MOCK_CALLS=str(calls),
                  MOCK_STATE=str(state), MOCK_ATTACHED=str(attached), MOCK_TYPE=volume_type,
-                 MOCK_PLUGIN=plugin, MOCK_FORMAT=disk_format, MOCK_READ_ERROR=str(int(read_error)))
+                 MOCK_PLUGIN=plugin, MOCK_FORMAT=disk_format, MOCK_READ_ERROR=str(int(read_error)),
+                 MOCK_ACTIVE=str(int(active)), MOCK_ACT_FAIL=act_fail,
+                 MOCK_DEACT_FAIL=str(int(deact_fail)))
         if empty:
             e['MOCK_EMPTY'] = '1'
         result = subprocess.run(['bash', '-c', prefix+helpers+'\n'+command],
@@ -173,6 +184,23 @@ qm() {
     for plugin, disk_format in (('lvm', 'raw'), ('dir', 'qcow2')):
         result, calls = run(plugin=plugin, disk_format=disk_format)
         assert result.returncode == 0 and 'activate ' not in calls, result.stderr
+    # Audit edge cases through both actual callers. Preserve activation that
+    # predates verification, and fail closed even when cleanup itself fails.
+    for command in ('import_template_disk fixture.img',
+                    'pve_microvm_import_disk 9000 pool fixture.img'):
+        result, calls = run(plugin='lvm', command=command, active=True)
+        assert result.returncode == 0 and 'activate ' not in calls, (result.stderr, calls)
+        result, calls = run(plugin='lvm', command=command, act_fail='before')
+        assert result.returncode != 0 and 'activation failed before device' in result.stderr
+        assert 'deactivate ' not in calls
+        result, calls = run(plugin='lvm', command=command, act_fail='after')
+        assert result.returncode != 0 and 'activation failed after device' in result.stderr
+        assert 'deactivate pool:vm-9000-disk-7' in calls
+        result, _ = run(plugin='lvm', command=command, deact_fail=True)
+        assert result.returncode != 0 and 'deactivation failed' in result.stderr
+        result, _ = run(plugin='lvm', command=command, read_error=True, deact_fail=True)
+        assert result.returncode != 0 and 'qcow2 metadata read failed' in result.stderr
+        assert 'deactivation failed' in result.stderr
     result, _ = run(empty=True)
     assert result.returncode != 0 and 'missing or empty' in result.stderr
     result, calls = run(mode='attached',command='import_template_disk fixture.img; attach_template_disk scsi0; test "$IMPORT_VOLID" = pool:vm-9000-disk-7')
