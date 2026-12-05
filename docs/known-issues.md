@@ -113,6 +113,17 @@ Unknown formats and parser failures stop command generation instead of risking
 writes through the wrong block driver. Explicit drive formats still take
 priority, and RBD continues to use `format=rbd`.
 
+## Imported qcow2 disks on LVM
+
+Proxmox deactivates a logical volume once disk import completes. Import
+verification temporarily activates the newly imported qcow2 volume so it can
+read the image metadata before attaching the disk.
+
+If an older build stopped with `imported backing volume is missing or empty`,
+inspect the incomplete VM and its unused disks with `qm config <vmid>`. Retry
+at a free VM ID after updating, and retire the incomplete VM separately once
+you confirm it is safe to remove.
+
 ## Docker containers fail: bpf_prog_query not implemented (FIXED in v0.3.9)
 
 Docker's runc requires BPF cgroup device controller support:
