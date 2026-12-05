@@ -427,8 +427,69 @@ def test_release_checksum() -> None:
         raise AssertionError(f"release hardening is incomplete: {missing}")
 
 
+def test_actions_cleanup_active_runs() -> None:
+    import textwrap
+
+    workflow = (ROOT / '.github/workflows/prune-actions-artifacts.yml').read_text()
+    source = textwrap.dedent(workflow.split('          script: |\n', 1)[1])
+    harness = r'''
+const assert = require('node:assert/strict');
+const source = process.argv[1];
+const execute = new (Object.getPrototypeOf(async function(){}).constructor)(
+    'github', 'context', 'core', 'process', source);
+async function check(snapshot, current, unknown = false) {
+    const now = new Date().toISOString(), old = '2020-01-01T00:00:00Z';
+    const deleted = {artifacts: [], caches: [], runs: []};
+    const rows = {
+        runs: [
+            {id: 99, status: 'in_progress', created_at: now, workflow_id: 2},
+            {id: 1, status: snapshot, created_at: old, workflow_id: 1},
+            {id: 2, status: 'completed', created_at: old, workflow_id: 1},
+            {id: 3, status: 'completed', created_at: now, workflow_id: 1},
+        ],
+        artifacts: [
+            {id: 101, workflow_run: {id: 1}, created_at: old, expired: true},
+            {id: 102, workflow_run: {id: 2}, created_at: old},
+            {id: 103, created_at: old, expired: true},
+        ],
+        caches: [{id: 201, created_at: old, last_accessed_at: old}],
+    };
+    const actions = {
+        listWorkflowRunsForRepo: 'runs', listArtifactsForRepo: 'artifacts',
+        getActionsCacheList: 'caches',
+        getWorkflowRun: async ({run_id}) => {
+            if (run_id === 1 && unknown) throw new Error('API unavailable');
+            return {data: {status: run_id === 1 ? current : 'completed'}};
+        },
+        deleteArtifact: async ({artifact_id}) => deleted.artifacts.push(artifact_id),
+        deleteActionsCacheById: async ({cache_id}) => deleted.caches.push(cache_id),
+        deleteWorkflowRun: async ({run_id}) => deleted.runs.push(run_id),
+    };
+    await execute({rest: {actions}, paginate: async key => rows[key]},
+        {repo: {owner: 'example', repo: 'test'}, runId: 99},
+        {warning: () => {}, notice: () => {}},
+        {env: {KEEP_RUNS: '1', KEEP_CACHES: '1', RETENTION_DAYS: '7'}});
+    const protectedRun = snapshot !== 'completed' || current !== 'completed' || unknown;
+    assert.deepEqual(deleted.artifacts.sort(), protectedRun ? [102] : [101, 102]);
+    assert.deepEqual(deleted.caches, protectedRun ? [] : [201]);
+    assert.deepEqual(deleted.runs.sort(), protectedRun ? [2] : [1, 2]);
+}
+(async () => {
+    await check('in_progress', 'in_progress');
+    await check('queued', 'queued');
+    await check('completed', 'in_progress');
+    await check('completed', 'queued');
+    await check('completed', 'completed', true);
+    await check('completed', 'completed');
+    console.log('Cleanup: active, queued, rerun and unknown owners protected; idle pruning passes');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+'''
+    run('node', '-e', harness, source)
+
+
 def main() -> None:
     tests = (
+        test_actions_cleanup_active_runs,
         test_packaging_parity,
         test_public_hygiene,
         test_valgrind_child_tracing,

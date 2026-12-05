@@ -57,12 +57,15 @@ jobs:
               return false;
             }
 
-            const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
+            const allRuns = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
               owner,
               repo,
               per_page: 100,
-              status: 'completed',
             });
+            const activeRunIds = new Set(allRuns.filter(run =>
+              run.status !== 'completed' && Number(run.id) !== Number(context.runId)
+            ).map(run => String(run.id)));
+            const runs = allRuns.filter(run => run.status === 'completed');
             runs.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
 
             const keptPerWorkflow = new Map();
@@ -90,10 +93,26 @@ jobs:
             for (const artifact of artifacts) {
               const created = new Date(artifact.created_at).getTime();
               const runId = artifact.workflow_run?.id;
+              // Active/queued runs still need their uploaded job outputs.
+              if (runId && activeRunIds.has(String(runId))) continue;
               const outsideRunWindow = runId
                 ? !keepRunIds.has(String(runId))
                 : !keepOrphanArtifactIds.has(artifact.id);
               if (artifact.expired || created < cutoff || outsideRunWindow) {
+                // Recheck candidates: a completed run can have been rerun since
+                // the inventory snapshot. Unknown ownership is not idle proof.
+                if (!runId) continue;
+                try {
+                  const { data: sourceRun } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: runId });
+                  if (sourceRun.status !== 'completed') {
+                    activeRunIds.add(String(runId));
+                    continue;
+                  }
+                } catch (error) {
+                  core.warning(`Cannot confirm artifact ${artifact.id} owner is idle: ${error.message}`);
+                  activeRunIds.add(String(runId));
+                  continue;
+                }
                 if (await tryDelete(`delete artifact ${artifact.id}`, () => github.rest.actions.deleteArtifact({ owner, repo, artifact_id: artifact.id }))) {
                   artifactCount++;
                   artifactBytes += Number(artifact.size_in_bytes || 0);
@@ -113,7 +132,8 @@ jobs:
             let cacheBytes = 0;
             for (const cache of caches) {
               const lastUsed = new Date(cache.last_accessed_at || cache.created_at).getTime();
-              if (lastUsed < cutoff || !keepCacheIds.has(cache.id)) {
+              // Do not prune shared build inputs while a workflow is active.
+              if (activeRunIds.size === 0 && (lastUsed < cutoff || !keepCacheIds.has(cache.id))) {
                 if (await tryDelete(`delete cache ${cache.id}`, () => github.rest.actions.deleteActionsCacheById({ owner, repo, cache_id: cache.id }))) {
                   cacheCount++;
                   cacheBytes += Number(cache.size_in_bytes || 0);
@@ -125,8 +145,17 @@ jobs:
             for (const run of runs) {
               if (Number(run.id) === Number(context.runId)) continue;
               const created = new Date(run.created_at).getTime();
-              if (created < cutoff && await tryDelete(`delete workflow run ${run.id}`, () => github.rest.actions.deleteWorkflowRun({ owner, repo, run_id: run.id }))) {
-                runCount++;
+              if (created < cutoff) {
+                try {
+                  const { data: currentRun } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: run.id });
+                  if (currentRun.status !== 'completed') continue;
+                } catch (error) {
+                  core.warning(`Cannot confirm workflow run ${run.id} is idle: ${error.message}`);
+                  continue;
+                }
+                if (await tryDelete(`delete workflow run ${run.id}`, () => github.rest.actions.deleteWorkflowRun({ owner, repo, run_id: run.id }))) {
+                  runCount++;
+                }
               }
             }
 
