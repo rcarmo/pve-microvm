@@ -843,6 +843,10 @@ NETEOF
         cat > /etc/systemd/system/microvm-static-net.service << 'STATICEOF'
 [Unit]
 Description=Apply static network config if present
+DefaultDependencies=no
+After=local-fs.target
+Conflicts=shutdown.target
+Before=shutdown.target
 Before=systemd-networkd.service
 ConditionPathExists=/etc/microvm-static-net
 

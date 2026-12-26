@@ -13,3 +13,7 @@
 
 Rebuild templates for the two guest fixes. Updating the host does not change
 existing guest disks; see [recovery steps](docs/known-issues.md#repairing-debian-clones-built-before-048).
+
+The Debian template's early static-network unit no longer waits for
+`basic.target`. That ordering could make systemd drop the cloud-init stage
+that runs `resizefs`, even when `resize2fs` was present.

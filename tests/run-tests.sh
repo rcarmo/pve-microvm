@@ -172,6 +172,7 @@ test_debian_guest_setup() (
     bash -n "$tmp/guest-setup" 2>"$tmp/syntax-errors" && [ ! -s "$tmp/syntax-errors" ] \
         && grep -Fxq '        apt-get install -y -qq --no-install-recommends "$@"' "$tmp/guest-setup" \
         && grep -Fq '"$$ADDRESS" "$$GATEWAY" "$${DNS:-1.1.1.1}"' "$tmp/guest-setup" \
+        && sed -n '/Description=Apply static network config/,/ConditionPathExists=/p' "$tmp/guest-setup" | grep -Fxq 'DefaultDependencies=no' \
         && grep -Fxq 'STATICEOF' "$tmp/guest-setup" || return 1
     # A failed guest command must stop setup rather than report success.
     pve_microvm_chroot() { return 42; }
