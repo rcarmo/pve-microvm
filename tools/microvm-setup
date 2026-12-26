@@ -2,7 +2,6 @@
 # microvm-setup — first-boot setup script injected into OCI rootfs
 #
 # Runs inside the microvm guest on first boot to install:
-# - cloud-init (reads PVE cloud-init config drive)
 # - qemu-guest-agent (enables graceful shutdown, IP reporting)
 # - Docker CE (container runtime)
 # - Basic system config for serial console
@@ -73,45 +72,6 @@ fi
 
 log "Updating package lists..."
 apt-get update -qq 2>/dev/null || { log "ERROR: apt-get update failed"; exit 1; }
-
-# Install cloud-init
-log "Installing cloud-init..."
-apt-get install -y -qq cloud-init 2>/dev/null || { log "ERROR: cloud-init install failed"; exit 1; }
-
-# Configure cloud-init for nocloud (PVE config drive)
-if [ -d /etc/cloud/cloud.cfg.d ]; then
-    cat > /etc/cloud/cloud.cfg.d/99-pve-microvm.cfg << 'CLOUDCFG'
-# PVE microvm cloud-init config
-datasource_list: [NoCloud, ConfigDrive, None]
-# The PVE cloud-init drive appears as /dev/vdb in microvm
-datasource:
-  NoCloud:
-    fs_label: cidata
-  ConfigDrive:
-    dsmode: local
-# Don't wait for metadata service
-cloud_init_modules:
-  - seed_random
-  - set_hostname
-  - update_hostname
-  - update_etc_hosts
-  - users-groups
-  - ssh
-  - runcmd
-cloud_config_modules:
-  - ssh-import-id
-  - set-passwords
-  - ntp
-  - timezone
-  - package-update-upgrade-install
-cloud_final_modules:
-  - scripts-per-once
-  - scripts-per-boot
-  - scripts-user
-  - phone-home
-  - final-message
-CLOUDCFG
-fi
 
 # Install QEMU guest agent unless the template explicitly disabled it.
 if [ -f /etc/microvm-no-agent ]; then

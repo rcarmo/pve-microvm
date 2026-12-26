@@ -1,29 +1,15 @@
-## v0.4.7 — verify imported LVM qcow2 disks while active
+## v0.4.8: guest reboot, disk growth and Debian service updates
 
-On Proxmox, `qm importdisk` can register an LVM qcow2 disk and deactivate its
-logical volume before returning. Reading qcow2 size metadata then fails, so
-older template builds can stop with `imported backing volume is missing or empty`
-and leave an unused disk.
+* The bundled Linux kernel now uses triple-fault reset on guest reboot
+  ([#30](https://github.com/rcarmo/pve-microvm/issues/30)). Explicit `reboot=`
+  choices and custom kernels are unchanged. Stop and start existing VMs to use
+  the new default. The kernel remains 6.12.113.
+* New standard and full Debian OCI templates install cloud-init and `e2fsprogs`
+  before boot. A clone with a cloud-init drive can now grow its direct ext4 root
+  on first boot ([#31](https://github.com/rcarmo/pve-microvm/issues/31)).
+* Debian builds retain the base image's service policy during package installation,
+  then remove the exact unowned Docker stub. Package-owned, diverted, symlinked
+  and custom policies stay in place ([#32](https://github.com/rcarmo/pve-microvm/issues/32)).
 
-This release shares the import verifier between the template builder and the
-common importer. It checks storage and VM ownership before temporarily
-activating an inactive LVM qcow2 disk through Proxmox. It releases that activation
-after verification, including error paths, and leaves already-active volumes
-active. Raw LVM and file-backed qcow2 keep their existing size checks.
-
-If an earlier build failed, inspect the incomplete VM and its unused disks.
-Retry at a free VM ID after updating; remove the incomplete VM separately only
-after confirming it is safe. The update does not repair partial templates
-automatically.
-
-[PR #29](https://github.com/rcarmo/pve-microvm/pull/29) passed two maintainer audit
-passes. The full local suite passes **107/107**, including added checks for
-already-active volumes, activation failure before and after device creation,
-deactivation failure, and combined verification/cleanup errors. Focused paired
-CPU/allocation checks passed; see [the profiling conclusions](docs/profiling/latest.md).
-The contributor also reports shared-LVM import and clone-boot testing; this
-maintainer review did not repeat a live shared-LVM import.
-
-Linux remains **6.12.113**. This host-tool fix does not require guest restarts.
-Standard/full OCI preparation still runs trusted image code as host root and
-requires explicit `--trust-image`; untrusted-image builds are not isolated.
+Rebuild templates for the two guest fixes. Updating the host does not change
+existing guest disks; see [recovery steps](docs/known-issues.md#repairing-debian-clones-built-before-048).

@@ -149,3 +149,22 @@ apt-get install -y linux-image-amd64
 # Use a template-specific kernel path when required.
 qm set <vmid> --args "-kernel /usr/share/pve-microvm/vmlinuz-docker ..."
 ```
+
+### Repairing Debian clones built before 0.4.8
+
+* **Guest panics on restart:** For the bundled kernel, the host now adds
+  `reboot=t` to the QEMU kernel command line unless `reboot=` is already set.
+  Stop and start the VM to pick up the new command line; a guest reboot alone
+  keeps the old one. On an older host, add `reboot=t` inside the existing
+  `-append` argument. Do not disable IBT.
+* **Root disk grew but `/` did not:** In the guest, use `findmnt -no SOURCE,FSTYPE /`
+  and `lsblk -f` to identify the filesystem. Only for an ext4 root directly on
+  `/dev/vda`, install `e2fsprogs` and run `resize2fs /dev/vda`, then check
+  `df -h /`. There is no partition to grow in this layout. A host upgrade does
+  not install tools in existing guests.
+* **Package installed but service did not restart:** Inspect `/usr/sbin/policy-rc.d`,
+  its package ownership (`dpkg-query -S /usr/sbin/policy-rc.d`) and diversions
+  (`dpkg-divert --list /usr/sbin/policy-rc.d`). Only move it aside if it is the
+  unowned, undiverted debuerreotype Docker-build stub and not a local policy or
+  symlink. Validate the affected service before restarting it. For OpenSSH, keep
+  a console open, run `sshd -t`, restart `ssh.service`, then check a new SSH login.

@@ -800,7 +800,7 @@ APTSRC
     fi
 
     # Build package list based on profile flags
-    PKGS=(iproute2 isc-dhcp-client systemd systemd-sysv ca-certificates curl dbus udev)
+    PKGS=(iproute2 isc-dhcp-client systemd systemd-sysv ca-certificates curl dbus udev cloud-init e2fsprogs)
     [ "$INSTALL_SSH" -eq 1 ] && PKGS+=(openssh-server)
     [ "$INSTALL_AGENT" -eq 1 ] && PKGS+=(qemu-guest-agent)
     log "Packages: ${PKGS[*]}"
@@ -812,6 +812,10 @@ APTSRC
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq
         apt-get install -y -qq --no-install-recommends "$@"
+
+        # Select local metadata sources before the first boot. Keep the distro's
+        # cloud_init_modules (including resizefs) rather than replacing them.
+        printf '%s\n' 'datasource_list: [NoCloud, ConfigDrive, None]' > /etc/cloud/cloud.cfg.d/99-pve-microvm.cfg
 
         # Enable essential services
         systemctl enable serial-getty@ttyS0.service 2>/dev/null || true
@@ -878,6 +882,8 @@ DEBIANSETUP
         pve_microvm_chroot "$ROOTFS_DIR" systemctl unmask qemu-guest-agent.service 2>/dev/null || true
         pve_microvm_chroot "$ROOTFS_DIR" systemctl enable qemu-guest-agent.service 2>/dev/null || true
     fi
+
+    pve_microvm_chroot "$ROOTFS_DIR" /bin/sh -s < "${ENV_HELPER%/*}/lib/finish-debian-policy.sh" || die "cannot finalise Debian service policy"
 
     # Unmount
     umount "$ROOTFS_DIR/dev/pts" 2>/dev/null || true

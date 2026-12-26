@@ -100,7 +100,7 @@ apt-get install -y --no-install-recommends \
   git curl ca-certificates build-essential \
   libopenblas-dev pkg-config \
   systemd systemd-sysv dbus \
-  openssh-server qemu-guest-agent cloud-init \
+  openssh-server qemu-guest-agent cloud-init e2fsprogs \
   isc-dhcp-client iproute2 sudo udev
 
 # Install uv
@@ -184,6 +184,8 @@ rm -rf /var/lib/apt/lists/* /tmp/* /root/.cache/pip /root/.cache/uv
 
 pve_microvm_configure_systemd_guest_agent "$R" || die "cannot configure guest agent"
 pve_microvm_chroot "$R" systemctl enable qemu-guest-agent.service
+
+pve_microvm_chroot "$R" /bin/sh -s < "${ENV_HELPER%/*}/lib/finish-debian-policy.sh"
 
 umount "$R/dev" "$R/sys" "$R/proc" 2>/dev/null || true
 pve_microvm_assert_no_mounts_under "$R" || die "rootfs still has mounted filesystems"

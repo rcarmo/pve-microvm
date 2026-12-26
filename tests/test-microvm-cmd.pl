@@ -168,7 +168,17 @@ my ($shipped_kernel_index) = grep { $kernel_args[$_] eq '-kernel' } 0 .. $#kerne
 is_deeply([@kernel_args[$shipped_kernel_index .. $shipped_kernel_index + 3]],
           ['-kernel', '/usr/share/pve-microvm/vmlinuz', '-initrd', $PVE::QemuServer::MicroVM::SHIPPED_INITRD],
           'quoted shipped kernel receives the fixture initrd as tokens');
-is(value_after($shipped, '-append'), 'rdinit=/init console=ttyS0', 'shipped initrd append gains rdinit');
+is(value_after($shipped, '-append'), 'reboot=t rdinit=/init console=ttyS0', 'shipped kernel gains reset and initrd options');
+
+for my $case (
+    ['-kernel /usr/share/pve-microvm/vmlinuz', 'reboot=t'],
+    ['-kernel /usr/share/pve-microvm/vmlinuz -initrd /custom -append "rw -- reboot=init"', 'reboot=t rw -- reboot=init'],
+    ['-kernel /usr/share/pve-microvm/vmlinuz -append "rw reboot=acpi"', 'rw reboot=acpi'],
+    ['-kernel /vmlinuz -append rw', 'rw'],
+    ['-kernel /netbsd -append rw', 'rw'],
+) {
+    is(value_after(command_for(conf(args => $case->[0])), '-append'), $case->[1], $case->[0]);
+}
 
 my $cpu_cmd = command_for(conf(cpu => 'cputype=host,flags=+invtsc;-rdtscp;+aes,hidden=1,hv-vendor-id=PVE_Test'));
 is(value_after($cpu_cmd, '-cpu'), 'host,+invtsc,-rdtscp,+aes,kvm=off,hv-vendor-id=PVE_Test',

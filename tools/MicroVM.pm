@@ -117,12 +117,12 @@ sub microvm_validate_config {
     }
 
     my @args = _parse_qemu_args($conf->{args});
-    my ($kernel_index) = grep {
-        $args[$_] eq '-kernel'
-            && defined($args[$_ + 1])
-            && length($args[$_ + 1])
-            && $args[$_ + 1] !~ /^-/
-    } 0 .. $#args;
+    my $kernel_index;
+    for (my $i = 0; $i + 1 < @args; $i++) {
+        next unless $args[$i] eq '-kernel' && $args[$i + 1] !~ /^-/;
+        $kernel_index = $i;
+        last;
+    }
     die "microvm requires a kernel — set 'args: -kernel /path/to/vmlinuz' in VM config\n"
         if !defined($kernel_index);
     my $kernel_arg = $args[$kernel_index + 1];
@@ -132,15 +132,25 @@ sub microvm_validate_config {
         die "virtio-mem requires PCIe and is not supported with NetBSD virtio-mmio guests\n";
     }
 
-    my $has_initrd = grep { $_ eq '-initrd' } @args;
-    if ($kernel_arg eq '/usr/share/pve-microvm/vmlinuz' && !$has_initrd && -f $SHIPPED_INITRD) {
-        splice(@args, $kernel_index + 2, 0, '-initrd', $SHIPPED_INITRD);
+    if ($kernel_arg eq '/usr/share/pve-microvm/vmlinuz') {
+        my $add_initrd = !(grep { $_ eq '-initrd' } @args) && -f $SHIPPED_INITRD;
+        splice(@args, $kernel_index + 2, 0, '-initrd', $SHIPPED_INITRD) if $add_initrd;
+        my $has_append = 0;
         for (my $i = 0; $i + 1 < @args; $i++) {
             next if $args[$i] ne '-append';
-            if ($args[$i + 1] !~ /(?:\A|\s)rdinit=/ && $args[$i + 1] =~ /console=ttyS0/) {
-                $args[$i + 1] =~ s/console=ttyS0/rdinit=\/init console=ttyS0/;
+            $has_append = 1;
+            my $cmdline = \$args[++$i];
+            if ($add_initrd && $$cmdline !~ /(?:\A|\s)rdinit=/) {
+                $$cmdline =~ s/console=ttyS0/rdinit=\/init console=ttyS0/;
             }
+            # Keep the reset option on the kernel side of any init arguments.
+            my $explicit = $$cmdline =~ /(?:^|\s)reboot=/;
+            if ($explicit && $$cmdline =~ /(?:^|\s)--(?:\s|$)/) {
+                $explicit = substr($$cmdline, 0, $-[0]) =~ /(?:^|\s)reboot=/;
+            }
+            $$cmdline = "reboot=t $$cmdline" unless $explicit;
         }
+        push @args, '-append', 'reboot=t' unless $has_append;
     }
 
     return (\@args, $is_netbsd);

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.8 (2026-12-26)
+
+* Default to triple-fault reboot with the shipped kernel; honour explicit overrides.
+* Install cloud-init and resize2fs before first boot for Debian OCI templates.
+* Remove the stock unowned Docker service denial after Debian package setup.
+
 ## 0.4.7 (2026-12-05)
 
 - Verify imported LVM qcow2 disks while active, after storage and VM ownership

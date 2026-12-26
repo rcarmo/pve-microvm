@@ -163,7 +163,7 @@ test_debian_guest_setup() (
     pve_microvm_chroot() {
         [ "$1 $2 $3 $4" = '/guest /bin/bash -s --' ] || return 1
         shift 4
-        [ "$*" = 'iproute2 isc-dhcp-client systemd systemd-sysv ca-certificates curl dbus udev openssh-server' ] || return 1
+        [ "$*" = 'iproute2 isc-dhcp-client systemd systemd-sysv ca-certificates curl dbus udev cloud-init e2fsprogs openssh-server' ] || return 1
         cat > "$tmp/guest-setup"
     }
     # Exercise the actual invocation without installing packages or chrooting.
@@ -179,6 +179,7 @@ test_debian_guest_setup() (
     grep -Fxq 'apt package installation failed for fixture' "$tmp/failed"
 )
 
+run_test "Debian guest service policy finalisation" python3 tests/test-debian-policy.py
 run_test "audit safety and guest exit regressions" python3 tests/test-audit-regressions.py
 run_test "identity-based guest agent port discovery" python3 tests/test-guest-agent.py
 run_test "template storage and import validation" python3 tests/test-template-storage.py

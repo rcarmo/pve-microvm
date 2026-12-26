@@ -125,7 +125,7 @@ def assert_mode(root: Path, relative: str, expected: int) -> None:
 
 def test_packaging_parity() -> None:
     with tempfile.TemporaryDirectory(prefix="pve-microvm-packaging-") as temporary:
-        base = Path(temporary)
+        base = Path(temporary).resolve()
         checkout = base / "checkout"
         checkout.mkdir()
         copy_checkout(checkout)
@@ -287,6 +287,7 @@ def test_valgrind_child_tracing() -> None:
 def test_kernel_builder_guards() -> None:
     script = ROOT / "kernel" / "build-kernel.sh"
     with tempfile.TemporaryDirectory(prefix="pve-microvm-kernel-test-") as temporary:
+        temporary = str(Path(temporary).resolve())
         project_root = Path(temporary) / "pve-microvm"
         env = clean_project_env(project_root)
         cases = (

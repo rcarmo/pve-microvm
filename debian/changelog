@@ -1,3 +1,11 @@
+pve-microvm (0.4.8-1) trixie; urgency=medium
+
+  * Use triple-fault reset with the shipped Linux kernel unless overridden.
+  * Prepare cloud-init and resize2fs before the first boot of Debian clones.
+  * Remove the exact unowned Docker service denial after Debian preparation.
+
+ -- Rui Carmo <392683+rcarmo@users.noreply.github.com>  Sat, 26 Dec 2026 00:31:28 +0000
+
 pve-microvm (0.4.7-1) trixie; urgency=medium
 
   * Verify imported LVM qcow2 disks while temporarily active, after checking
