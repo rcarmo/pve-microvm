@@ -151,6 +151,10 @@ new Options().initComponent(); optionLoad(); assertions.equal(optionsRecordData.
 new Tpl().initComponent();
 new NodeMenu().initComponent(); const create=menuItems.find(x=>x.itemId==='createmicrovm'); assertions.ok(create); create.handler();
 const createWin=created.find(x=>x.title && x.title.indexOf('Create µVM')>=0); assertions.ok(createWin);
+const intro=createWin.items[0];
+assertions.equal(intro.xtype,'component');
+assertions.equal(intro.cls,'pve-microvm-create-intro');
+assertions.match(intro.html,/Create a microvm from an OCI container image/);
 const createButton=createWin.buttons.find(x=>x.text==='Create');
 createWin.fields.find(x=>x.name==='vmid').getValue=()=>99; createButton.handler({setDisabled(){}}); assertions.equal(created.filter(x=>x.title&&x.title.indexOf('Create µVM')>=0).length,1);
 createWin.destroyed=false; createWin.fields.find(x=>x.name==='vmid').getValue=()=>101; createButton.handler({setDisabled(){}});
@@ -159,8 +163,13 @@ assertions.ok(!createWin.destroyed);
 createWin.fields.find(x=>x.name==='trustImage').getValue=()=>true;
 createButton.handler({setDisabled(){}});
 const handoff=created.find(x=>x.title==='⚡ Create µVM 101'); assertions.ok(handoff);
-const command=/pve-microvm-template --image/.test(handoff.items[0].value); assertions.ok(command);
-const copy=handoff.buttons.find(x=>x.text==='Copy Command'); copy.handler(); assertions.ok(copied.startsWith('pve-microvm-template') && copied.endsWith(' --trust-image'));
+const preview=handoff.items[0];
+assertions.equal(preview.xtype,'textarea');
+assertions.equal(preview.readOnly,true);
+assertions.equal(preview.fieldLabel,'Run this command on node node1');
+assertions.match(preview.value,/^pve-microvm-template --image 'debian:trixie-slim' .* --trust-image$/);
+const copy=handoff.buttons.find(x=>x.text==='Copy Command'); copy.handler();
+assertions.equal(copied,preview.value);
 const shell=handoff.buttons.find(x=>x.text==='Open Node Shell'); shell.handler(); assertions.equal(consoleArgs[1],'shell'); assertions.equal(consoleArgs[3],'node1');
 console.log('UI callback fixture passed');
 '''

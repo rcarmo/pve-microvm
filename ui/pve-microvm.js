@@ -630,9 +630,9 @@
                 defaults: { anchor: '100%', labelWidth: 120 },
                 items: [
                     {
-                        xtype: 'displayfield',
-                        value: '<div style="background:#f59e0b;color:white;padding:8px 12px;border-radius:4px;margin-bottom:10px">' +
-                               '<i class="fa fa-bolt"></i> Create a microvm from an OCI container image</div>',
+                        xtype: 'component',
+                        cls: 'pve-microvm-create-intro',
+                        html: '<i class="fa fa-bolt" aria-hidden="true"></i> Create a microvm from an OCI container image',
                     },
                     {
                         xtype: 'pveNodeSelector',
@@ -817,12 +817,16 @@
                                         width: 720,
                                         modal: true,
                                         bodyPadding: 15,
+                                        layout: 'anchor',
                                         items: [{
-                                            xtype: 'displayfield',
-                                            fieldLabel: 'Run this command on node ' + node,
-                                            value: '<pre style="background:#1a1a2e;color:#e0e0e0;padding:10px;border-radius:4px;' +
-                                                   'font-size:12px;overflow-x:auto;white-space:pre-wrap">' +
-                                                   Ext.htmlEncode(cmd) + '</pre>',
+                                            xtype: 'textarea',
+                                            anchor: '100%',
+                                            fieldLabel: 'Run this command on node ' + Ext.htmlEncode(node),
+                                            labelAlign: 'top',
+                                            fieldStyle: 'font-family: monospace',
+                                            height: 110,
+                                            readOnly: true,
+                                            value: cmd,
                                         }],
                                         buttons: handoffButtons,
                                     });

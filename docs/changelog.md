@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.9 (2026-12-28)
+
+- Fix literal HTML showing in the Create µVM dialog and its command preview on
+  Proxmox versions that HTML-encode display-field values ([#33](https://github.com/rcarmo/pve-microvm/issues/33)).
+- Show the generated command in a read-only text area. The copy button still
+  copies the exact shell command.
+
 ## 0.4.8 (2026-12-26)
 
 * Default to triple-fault reboot with the shipped kernel; honour explicit overrides.

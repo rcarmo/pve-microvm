@@ -102,3 +102,12 @@
 .pve-microvm-btn {
     color: #f59e0b !important;
 }
+
+/* ── Create µVM dialog ──────────────────────────────────────────── */
+.pve-microvm-create-intro {
+    background: #fbbf24;
+    color: #271b00;
+    padding: 8px 12px;
+    border-radius: 4px;
+    margin-bottom: 10px;
+}
