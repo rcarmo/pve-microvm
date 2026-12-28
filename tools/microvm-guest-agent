@@ -25,6 +25,8 @@ while [ "$attempt" -lt 60 ]; do
         [ "$name" = "$identity" ] || continue
         device=/dev/${port##*/}
         [ -c "$device" ] || continue
+        # Replace this launcher so the service tracks the single agent process.
+        # shellcheck disable=SC2093
         exec "$agent" --method=virtio-serial --path="$device"
     done
     attempt=$((attempt + 1))

@@ -126,15 +126,17 @@ changing `TMPDIR`, with the packaged `tools/lib/project-tmp.sh` resolver:
 
 ## Development checks before committing
 
-Run the checks that are meaningful in the current environment:
-
-* Shell syntax for scripts:
+Before committing patches, check the diff and run the same gate as CI:
 
 ```bash
-bash -n tools/pve-microvm-template
-bash -n tools/pve-microvm-patch
-bash -n kernel/build-kernel.sh
+git diff --check
+git diff --cached --check
+make test
 ```
+
+`make test` starts with `bash scripts/lint.sh`, then validates generated patch
+fixtures and runs the rest of the regression suite. Run the lint script by
+itself for quick feedback. For workflow changes, also run `actionlint`.
 
 * Perl syntax for `MicroVM.pm` is best checked on a PVE host, not on a generic development machine, because it imports PVE Perl modules:
 

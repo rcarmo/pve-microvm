@@ -84,7 +84,16 @@ Release CI boots the kernel with QEMU software CPU emulation (TCG). It checks
 Landlock, EROFS, IPv4/IPv6 TUN policy routing and mark handling. See the
 [policy-routing tests](policy-routing.md) for coverage and limits.
 
-`make test` runs local regression tests without a live PVE host.
+Run `git diff --check` and `make test` before submitting a patch. The test
+suite starts with ShellCheck and shell, JavaScript and Python syntax checks,
+including the Python embedded in `pve-microvm-patch`. For a quick lint pass,
+run `bash scripts/lint.sh`. For workflow changes, also run `actionlint`.
+
+The regression suite checks that the generated QemuServer patch compiles and
+can be reapplied without changing the output. It does not need a live PVE
+host. On a non-critical PVE node, still check the real Perl imports and
+apply/reapply behaviour before rolling out changes to the patcher.
+
 `make test-profile` collects CPU/allocation data, analyses it and deletes raw
 profiles. It keeps concise results in `docs/profiling/`.
 

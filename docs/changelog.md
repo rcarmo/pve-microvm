@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.10 (2026-12-28)
+
+- Gate CI and releases on shell, JavaScript and Python lint, including code
+  embedded in the patcher.
+- Compile the generated QemuServer patch fixture and verify that reapplying
+  the patch leaves the output byte-for-byte unchanged.
+
 ## 0.4.9 (2026-12-28)
 
 - Fix literal HTML showing in the Create µVM dialog and its command preview on

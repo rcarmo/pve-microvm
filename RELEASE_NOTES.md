@@ -1,9 +1,10 @@
-## Fixes in v0.4.9
+## Fixes in v0.4.10
 
-- Fix literal HTML appearing at the top of **Create µVM** on Proxmox VE 9.3
-  ([#33](https://github.com/rcarmo/pve-microvm/issues/33)).
-- Show the generated command in a read-only text field that you can select and
-  copy. **Copy Command** still copies the same command.
+- CI and release builds now lint the shell tools, web UI JavaScript, and
+  Python, including Python embedded in the Proxmox patcher.
+- The QemuServer patch regression test compiles the patched Perl fixture,
+  checks that reapplying produces identical output, and checks that old
+  duplicate hooks are repaired.
 
-After upgrading, reload the Proxmox web UI to pick up the new script. This
-patch changes the web UI only; running guests do not need a restart.
+This patch adds validation and does not change guest runtime behaviour.
+Running guests do not need a restart for this update.

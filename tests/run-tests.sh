@@ -96,13 +96,25 @@ test_template_rootfs_helpers() {
     rm -rf "$tmp"
 }
 
-test_qemuserver_patch_idempotency() {
+test_qemuserver_patch_idempotency() (
     local tmp fixture patch_py
-    tmp=$(mktemp -d)
+    tmp=$(mktemp -d) || return 1
+    trap 'rm -rf "$tmp"' EXIT
     fixture="$tmp/QemuServer.pm"
     patch_py="$tmp/patchqs.py"
+    mkdir -p "$tmp/PVE/QemuServer" || return 1
+    printf '1;\n' > "$tmp/PVE/QemuServer/Machine.pm" || return 1
+    printf '1;\n' > "$tmp/PVE/QemuServer/MicroVM.pm" || return 1
     cat > "$fixture" <<'EOF'
+use strict;
+use warnings;
 use PVE::QemuServer::Machine;
+
+my %schema = (
+    balloon => {
+        type => 'integer',
+    },
+);
 
 sub config_to_command {
     my ($storecfg, $vmid, $conf) = @_;
@@ -112,13 +124,12 @@ EOF
     sed -n "/<< 'PATCHQS'/,/^PATCHQS$/p" tools/pve-microvm-patch \
         | sed '1d;$d' \
         | sed "s|^path = .*|path = r\"$fixture\"|" > "$patch_py"
-    python3 "$patch_py" >/dev/null
-    python3 "$patch_py" >/dev/null
+    python3 "$patch_py" >/dev/null && cp "$fixture" "$tmp/once.pm" \
+        && python3 "$patch_py" >/dev/null && cmp "$tmp/once.pm" "$fixture" \
+        && perl -I "$tmp" -c "$fixture" || return 1
     [ "$(grep -c '^use PVE::QemuServer::MicroVM;$' "$fixture")" -eq 1 ] \
-        && [ "$(grep -c 'PVE::QemuServer::MicroVM::is_microvm' "$fixture")" -eq 1 ] || {
-        rm -rf "$tmp"
-        return 1
-    }
+        && [ "$(grep -c 'PVE::QemuServer::MicroVM::is_microvm' "$fixture")" -eq 1 ] \
+        && [ "$(grep -c "^    'virtio-mem' => {" "$fixture")" -eq 1 ] || return 1
 
     # Reproduce an old damaged host with three copies and require the same
     # patcher to heal it back to one canonical import/delegation block.
@@ -145,13 +156,10 @@ sub config_to_command {
     return [];
 }
 EOF
-    python3 "$patch_py" >/dev/null
-    [ "$(grep -c '^use PVE::QemuServer::MicroVM;$' "$fixture")" -eq 1 ] \
+    python3 "$patch_py" >/dev/null && perl -I "$tmp" -c "$fixture" \
+        && [ "$(grep -c '^use PVE::QemuServer::MicroVM;$' "$fixture")" -eq 1 ] \
         && [ "$(grep -c 'PVE::QemuServer::MicroVM::is_microvm' "$fixture")" -eq 1 ]
-    local rc=$?
-    rm -rf "$tmp"
-    return "$rc"
-}
+)
 
 test_debian_guest_setup() (
     # These locals are consumed by the eval'd template block under test.
@@ -180,53 +188,15 @@ test_debian_guest_setup() (
     grep -Fxq 'apt package installation failed for fixture' "$tmp/failed"
 )
 
+log "Static lint"
+bash scripts/lint.sh
+
 run_test "Debian guest service policy finalisation" python3 tests/test-debian-policy.py
 run_test "audit safety and guest exit regressions" python3 tests/test-audit-regressions.py
 run_test "identity-based guest agent port discovery" python3 tests/test-guest-agent.py
 run_test "template storage and import validation" python3 tests/test-template-storage.py
 run_test "VM lifecycle only cleans up the current disposable guest" python3 tests/test-vm-safety.py
 run_test "Debian template passes package arguments and literal guest setup" test_debian_guest_setup
-
-log "Static analysis"
-shell_files=(
-    tools/pve-microvm-template
-    tools/pve-microvm-patch
-    tools/pve-oci-import
-    tools/pve-microvm-run
-    tools/pve-microvm-bench
-    tools/build-exo-template.sh
-    tools/pve-microvm-9p
-    tools/pve-microvm-share
-    tools/pve-microvm-ssh-agent
-    tools/microvm-init
-    tools/microvm-setup
-    tools/pve-microvm-env.sh
-    tools/lib/*.sh
-    kernel/*.sh
-    scripts/*.sh
-    debian/pve-microvm.postinst
-    debian/pve-microvm.prerm
-    tests/*.sh
-)
-run_test "shellcheck warning-level shell analysis" shellcheck -S warning "${shell_files[@]}"
-run_test "Python warning-as-error compilation" python3 -W error -m py_compile tests/*.py scripts/*.py
-
-log "Shell syntax"
-for script in \
-    tools/pve-microvm-template \
-    tools/pve-microvm-patch \
-    tools/pve-oci-import \
-    tools/pve-microvm-run \
-    tools/pve-microvm-bench \
-    tools/lib/vm-safety.sh \
-    tools/build-exo-template.sh \
-    tools/pve-microvm-9p \
-    tools/pve-microvm-share \
-    tools/pve-microvm-ssh-agent \
-    kernel/build-kernel.sh; do
-    [ -f "$script" ] || continue
-    run_test "bash -n $script" bash -n "$script"
-done
 
 log "pve-microvm-template argument parser"
 mock_dir=$(mktemp -d)
@@ -385,7 +355,7 @@ run_test "postinst never reverts before applying" assert_file_not_contains debia
 run_test "postinst does not delete patch stamp" assert_file_not_contains debian/pve-microvm.postinst 'rm -f /usr/share/pve-microvm/\.applied'
 run_test "postinst refreshes gracefully after configure and trigger" python3 tests/test-postinst.py
 run_test "patcher refreshes module on package upgrade" assert_file_contains tools/pve-microvm-patch 'patches already applied; refreshing module and UI'
-run_test "QemuServer patch insertion is idempotent" test_qemuserver_patch_idempotency
+run_test "Generated QemuServer patch compiles and reapplies byte-for-byte" test_qemuserver_patch_idempotency
 run_test "early service runs before pvedaemon and pve-guests" bash -c "grep -q 'Before=.*pvedaemon.service' tools/pve-microvm-early.service && grep -q 'Before=.*pve-guests.service' tools/pve-microvm-early.service"
 
 log "Documentation contracts"
