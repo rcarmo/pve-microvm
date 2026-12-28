@@ -1,22 +1,41 @@
 # Latest pre-release profiling
 
-Workload: open and lay out the Create µVM dialog, submit valid values to the
-mock Proxmox API, then lay out and close the command handoff. Compare v0.4.8
-and v0.4.9 with 35 cycles per pass, five warm-up cycles, and three runs per
-build in alternating order.
+Workload: compile the Python files and embedded patcher bodies, then apply,
+reapply and repair the QemuServer patch fixture. The full lint and regression
+gate ran separately.
 
-Tool: Chromium 161 DevTools CPU sampling (1 ms) and JavaScript allocation
-sampling (8 KiB), in separate passes. The fixture used Proxmox's packaged
-Ext JS 7.0.0-9 and the widget toolkit's HTML-encoding setting. No live
-Proxmox host was involved.
+Exit codes: CPU run 0; allocation run 0 (zero means success).
 
-| Median per 35 cycles | v0.4.8 | v0.4.9 |
-| --- | ---: | ---: |
-| CPU sample time, excluding idle | 800 ms | 885 ms |
-| Sampled JS allocations | 52.5 MB | 53.4 MB |
+Source revision: `d2b8227c3a2467a060a2229211334bb6709a8a0a`.
 
-Style lookup, focus and framework layout dominate the CPU samples. The
-read-only text area adds about 2.4 ms per open-and-submit cycle in this
-fixture. Sampled allocations rose by about 2%. The simpler static banner
-and plain command value avoid escaping rendered markup. These samples do
-not measure server or guest performance. Raw captures were not retained.
+Tool version: `valgrind-3.26.0`.
+
+CPU profiles: 23; allocation profiles: 23.
+
+Callgrind counts executed instructions. Memcheck counts cumulative allocated bytes and objects. The two runs use the same test workload. These counts do not measure elapsed time.
+
+## Highest instruction counts
+
+* 627577984: Python syntax compiler
+* 484786725: `python3`
+* 484769454: `python3`
+* 484747753: `python3`
+* 11308692: `perl`
+* 3232497: `bash`
+
+## Largest allocations
+
+* 90316209 / 27992: Python syntax compiler
+* 68607229 / 21878: `python3`
+* 68606063 / 21877: `python3`
+* 68606033 / 21876: `python3`
+* 962675 / 5951: `perl`
+* 356972 / 408: `grep`
+
+## Analysis
+
+The Python subprocesses dominated both profiles. Switching to `python3 -S`
+removed unnecessary site initialisation and reduced the equivalent bulk
+syntax check and each patch invocation by less than 1% in CPU instructions
+and allocated bytes. The compile/reapply checks passed in both passes. This
+workload does not measure guest performance. Raw captures were deleted.
