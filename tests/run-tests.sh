@@ -124,8 +124,8 @@ EOF
     sed -n "/<< 'PATCHQS'/,/^PATCHQS$/p" tools/pve-microvm-patch \
         | sed '1d;$d' \
         | sed "s|^path = .*|path = r\"$fixture\"|" > "$patch_py"
-    python3 "$patch_py" >/dev/null && cp "$fixture" "$tmp/once.pm" \
-        && python3 "$patch_py" >/dev/null && cmp "$tmp/once.pm" "$fixture" \
+    python3 -S "$patch_py" >/dev/null && cp "$fixture" "$tmp/once.pm" \
+        && python3 -S "$patch_py" >/dev/null && cmp "$tmp/once.pm" "$fixture" \
         && perl -I "$tmp" -c "$fixture" || return 1
     [ "$(grep -c '^use PVE::QemuServer::MicroVM;$' "$fixture")" -eq 1 ] \
         && [ "$(grep -c 'PVE::QemuServer::MicroVM::is_microvm' "$fixture")" -eq 1 ] \
@@ -156,7 +156,7 @@ sub config_to_command {
     return [];
 }
 EOF
-    python3 "$patch_py" >/dev/null && perl -I "$tmp" -c "$fixture" \
+    python3 -S "$patch_py" >/dev/null && perl -I "$tmp" -c "$fixture" \
         && [ "$(grep -c '^use PVE::QemuServer::MicroVM;$' "$fixture")" -eq 1 ] \
         && [ "$(grep -c 'PVE::QemuServer::MicroVM::is_microvm' "$fixture")" -eq 1 ]
 )

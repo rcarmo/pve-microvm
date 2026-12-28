@@ -29,7 +29,7 @@ for script in ui/*.js; do
 done
 
 printf '%s\n' 'Python syntax (including embedded patcher code)'
-python3 -W error - tests/*.py scripts/*.py <<'PY'
+python3 -S -W error - tests/*.py scripts/*.py <<'PY'
 import re
 import sys
 from pathlib import Path
